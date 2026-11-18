@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:DeleteObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:DeleteObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "boundary:implicit-deny",
+        "scp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:GetObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "boundary:implicit-deny",
+        "scp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:ListBucket:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:ListBucket",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "boundary:implicit-deny",
+        "scp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:PutObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied"
+      ]
+    }
+  ]
+}

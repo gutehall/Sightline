@@ -63,13 +63,19 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");
     const sorted = [...v.findings].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
     assert.deepEqual(v.findings, sorted, `${n}: findings not in kind, subject, resource, action order`);
   }
+});
+
+test("a graph with the deny-GetObject SCP attached validates", () => {
+  const g = passing();
+  g.scp = read("./fixtures/scp/deny-get-object.json");
+  assert.ok(validate(g), JSON.stringify(validate.errors));
 });
 
 test("the passing verdict allows GetObject for the app role; the failing one for the other account", () => {
