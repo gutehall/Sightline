@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gutehall/Sightline/internal/graph"
+	"github.com/gutehall/Sightline/internal/live"
 	"github.com/gutehall/Sightline/internal/verdict"
 )
 
@@ -681,5 +684,144 @@ func TestGoldenV2ReviewVerdicts(t *testing.T) {
 				t.Fatalf("verdict differs from %s; rerun with -update if intended", path)
 			}
 		})
+	}
+}
+
+// ---- the live read ----
+
+type liveFake struct{ calls []string }
+
+func (f *liveFake) ManagedPolicy(_ context.Context, arn string) (graph.RawPolicy, error) {
+	f.calls = append(f.calls, "ManagedPolicy "+arn)
+	return nil, live.ErrNotFound
+}
+
+func (f *liveFake) RouteTableFor(_ context.Context, subnetID, vpcID string) (live.RouteTable, error) {
+	f.calls = append(f.calls, "RouteTableFor "+subnetID+" "+vpcID)
+	return live.RouteTable{ID: "rtb-0123456789abcdef0", VPCID: vpcID, Routes: []live.Route{{Destination: "pl-6ea54007", TargetKind: graph.TargetGatewayEndpoint, Target: "vpce-0123456789abcdef0"}}}, nil
+}
+
+func (f *liveFake) Subnet(context.Context, string) (live.SubnetInfo, error) {
+	return live.SubnetInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) InternetGateway(context.Context, string) (live.IGWInfo, error) {
+	return live.IGWInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) NATGateway(context.Context, string) (live.NATInfo, error) {
+	return live.NATInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) VPCEndpoint(_ context.Context, id string) (live.EndpointInfo, error) {
+	f.calls = append(f.calls, "VPCEndpoint "+id)
+	return live.EndpointInfo{ID: id, VPCID: "vpc-0123456789abcdef0", Type: "Gateway", Service: "com.amazonaws.eu-north-1.s3"}, nil
+}
+
+// withLive installs a LiveAPI for one test.
+func withLive(t *testing.T, f func(ctx context.Context, region string) (live.API, error)) {
+	t.Helper()
+	old := LiveAPI
+	LiveAPI = f
+	t.Cleanup(func() { LiveAPI = old })
+}
+
+// existingVPCPlan is a plan whose subnet sits in an existing VPC and states no route table.
+func existingVPCPlan(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "plan.json")
+	plan := `{"format_version":"1.2","resource_changes":[
+	 {"address":"aws_subnet.app","type":"aws_subnet","change":{"actions":["create"],"after":{"vpc_id":"vpc-0123456789abcdef0","cidr_block":"10.0.1.0/24"}}}]}`
+	if err := os.WriteFile(p, []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func pathResult(v verdict.Verdict) string {
+	for _, f := range v.Findings {
+		if f.Kind == "path" {
+			return f.Result
+		}
+	}
+	return ""
+}
+
+func TestTheDefaultBuildHasNoLiveReadAndSaysSo(t *testing.T) {
+	withLive(t, nil)
+	code, _, out, errout := review(t, fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--live")
+	if code != ExitUsage || out != "" || !strings.Contains(errout, "needs the sightline-live build") || !strings.Contains(errout, "makes no network call") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errout)
+	}
+}
+
+func TestTheLiveReadRunsOnlyWhenTheFlagIsSet(t *testing.T) {
+	called := false
+	withLive(t, func(context.Context, string) (live.API, error) {
+		called = true
+		return &liveFake{}, nil
+	})
+	plan := existingVPCPlan(t)
+	code, v, _, errout := review(t, plan)
+	if code != ExitOK || called || strings.Contains(errout, "live:") || pathResult(v) != verdict.Unknown {
+		t.Fatalf("flag unset: exit %d called %v path %s\n%s", code, called, pathResult(v), errout)
+	}
+	// The same input with the flag resolves the hop.
+	fake := &liveFake{}
+	withLive(t, func(_ context.Context, region string) (live.API, error) {
+		called = true
+		if region != "eu-north-1" {
+			t.Errorf("region = %q", region)
+		}
+		return fake, nil
+	})
+	code, v, _, errout = review(t, plan, "--live", "--region", "eu-north-1")
+	if code != ExitOK || !called || pathResult(v) != verdict.Reachable {
+		t.Fatalf("flag set: exit %d called %v path %s\n%s", code, called, pathResult(v), errout)
+	}
+	if !strings.Contains(errout, "live: resolved route table rtb-0123456789abcdef0 of subnet aws_subnet.app") || !strings.Contains(errout, "live: resolved VPC endpoint vpce-0123456789abcdef0") {
+		t.Fatalf("stderr:\n%s", errout)
+	}
+	// Only ids went out: the plan's subnet had none, and the VPC and endpoint ids are the only arguments.
+	want := []string{"RouteTableFor  vpc-0123456789abcdef0", "VPCEndpoint vpce-0123456789abcdef0"}
+	if strings.Join(fake.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v, want %v", fake.calls, want)
+	}
+}
+
+func TestAMissingCredentialLeavesTheHopUnknownAndTheReviewRuns(t *testing.T) {
+	withLive(t, func(context.Context, string) (live.API, error) { return nil, live.ErrNoCredentials })
+	code, v, out, errout := review(t, existingVPCPlan(t), "--live")
+	if code != ExitOK || out == "" || pathResult(v) != verdict.Unknown || !strings.Contains(errout, "live: could not start the live read: no credentials") {
+		t.Fatalf("exit %d path %s\n%s", code, pathResult(v), errout)
+	}
+}
+
+func TestADeniedLiveCallNamesTheGapAndDoesNotFlipTheResult(t *testing.T) {
+	withLive(t, func(context.Context, string) (live.API, error) { return &deniedAPI{}, nil })
+	code, v, _, errout := review(t, existingVPCPlan(t), "--live")
+	if code != ExitOK || pathResult(v) == verdict.Reachable || !strings.Contains(errout, "live: could not resolve route table of subnet aws_subnet.app: access denied") {
+		t.Fatalf("exit %d path %s\n%s", code, pathResult(v), errout)
+	}
+}
+
+type deniedAPI struct{ liveFake }
+
+func (d *deniedAPI) RouteTableFor(context.Context, string, string) (live.RouteTable, error) {
+	return live.RouteTable{}, live.ErrDenied
+}
+
+func TestTheOfflineFixturesGiveTheSameVerdictWithTheFlagUnsetWhateverBuildRunsThem(t *testing.T) {
+	// With LiveAPI set (the live build) and the flag unset, nothing is called and nothing changes.
+	run := func() string {
+		_, _, out, _ := review(t, fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"))
+		return out
+	}
+	withLive(t, nil)
+	base := run()
+	called := false
+	withLive(t, func(context.Context, string) (live.API, error) { called = true; return &liveFake{}, nil })
+	if got := run(); got != base || called {
+		t.Fatalf("the live build changed an offline verdict or called out (called=%v)", called)
 	}
 }

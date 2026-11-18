@@ -1,0 +1,277 @@
+package awsapi
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+
+	"github.com/gutehall/Sightline/internal/graph"
+	"github.com/gutehall/Sightline/internal/live"
+	"github.com/gutehall/Sightline/live/internal/fakeaws"
+)
+
+// isolate keeps the tests off the real environment: no profile, no instance metadata, no credentials.
+func isolate(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_ENDPOINT_URL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+}
+
+func newAPI(t *testing.T, srv *fakeaws.Server) live.API {
+	t.Helper()
+	isolate(t)
+	api, err := NewWithOptions(context.Background(), Options{
+		Region: "eu-north-1", Endpoint: srv.URL,
+		Creds: credentials.NewStaticCredentialsProvider("AKIDEXAMPLEFAKE", "secret", ""),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
+}
+
+func TestManagedPolicyIsReadWithGetPolicyAndGetPolicyVersion(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	raw, err := newAPI(t, srv).ManagedPolicy(context.Background(), fakeaws.Managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"Sid":"ReadAll"`) || !strings.HasPrefix(string(raw), "{") {
+		t.Fatalf("the document was not URL-decoded: %s", raw)
+	}
+	if got := srv.Actions(); !reflect.DeepEqual(got, []string{"GetPolicy", "GetPolicyVersion"}) {
+		t.Fatalf("actions = %v", got)
+	}
+}
+
+func TestRouteTableFallsBackToTheMainRouteTableAndMapsTargets(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	rt, err := newAPI(t, srv).RouteTableFor(context.Background(), "subnet-0123456789abcdef0", fakeaws.VPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.ID != fakeaws.RTB || rt.VPCID != fakeaws.VPC {
+		t.Fatalf("%+v", rt)
+	}
+	want := []live.Route{
+		{Destination: "pl-6ea54007", TargetKind: graph.TargetGatewayEndpoint, Target: fakeaws.VPCE},
+		{Destination: "10.0.0.0/16", TargetKind: graph.TargetLocal, Target: "local"},
+		{Destination: "192.168.0.0/16", TargetKind: graph.TargetOther, Target: "pcx-0123456789abcdef0"},
+		{Destination: "0.0.0.0/0", TargetKind: graph.TargetNATGateway, Target: fakeaws.NAT},
+	}
+	if !reflect.DeepEqual(rt.Routes, want) {
+		t.Fatalf("routes = %+v\nwant %+v", rt.Routes, want)
+	}
+	// The subnet had no explicit association, so the second call asked for the main route table.
+	if got := srv.Actions(); !reflect.DeepEqual(got, []string{"DescribeRouteTables", "DescribeRouteTables"}) {
+		t.Fatalf("actions = %v", got)
+	}
+}
+
+func TestTheOtherDescribeCalls(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	api := newAPI(t, srv)
+	ctx := context.Background()
+	if s, err := api.Subnet(ctx, fakeaws.Subnet); err != nil || s != (live.SubnetInfo{ID: fakeaws.Subnet, VPCID: fakeaws.VPC, CIDR: "10.0.0.0/24", AZ: "eu-north-1a"}) {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if g, err := api.InternetGateway(ctx, fakeaws.IGW); err != nil || g != (live.IGWInfo{ID: fakeaws.IGW, VPCID: fakeaws.VPC}) {
+		t.Fatalf("%+v %v", g, err)
+	}
+	if n, err := api.NATGateway(ctx, fakeaws.NAT); err != nil || n != (live.NATInfo{ID: fakeaws.NAT, SubnetID: fakeaws.Subnet}) {
+		t.Fatalf("%+v %v", n, err)
+	}
+	e, err := api.VPCEndpoint(ctx, fakeaws.VPCE)
+	if err != nil || e.Type != "Gateway" || e.Service != "com.amazonaws.eu-north-1.s3" || !reflect.DeepEqual(e.RouteTables, []string{fakeaws.RTB}) {
+		t.Fatalf("%+v %v", e, err)
+	}
+}
+
+func TestEveryCallThatReachedTheServerIsAllowedAndOnlyReads(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	api := newAPI(t, srv)
+	ctx := context.Background()
+	_, _ = api.ManagedPolicy(ctx, fakeaws.Managed)
+	_, _ = api.RouteTableFor(ctx, "", fakeaws.VPC)
+	_, _ = api.Subnet(ctx, fakeaws.Subnet)
+	_, _ = api.InternetGateway(ctx, fakeaws.IGW)
+	_, _ = api.NATGateway(ctx, fakeaws.NAT)
+	_, _ = api.VPCEndpoint(ctx, fakeaws.VPCE)
+	for _, a := range srv.Actions() {
+		if !AllowedOperations[a] || !(strings.HasPrefix(a, "Get") || strings.HasPrefix(a, "Describe")) {
+			t.Fatalf("a call that is not a get or a describe reached the server: %s", a)
+		}
+	}
+	if len(srv.Actions()) != 7 {
+		t.Fatalf("actions = %v", srv.Actions())
+	}
+}
+
+func TestAWriteCallIsRefusedBeforeItIsSent(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	api := newAPI(t, srv).(*client)
+	ctx := context.Background()
+	writes := map[string]error{
+		"DeleteRouteTable": func() error {
+			_, err := api.ec2.DeleteRouteTable(ctx, &ec2.DeleteRouteTableInput{RouteTableId: aws.String("rtb-0123456789abcdef0")})
+			return err
+		}(),
+		"CreateRoute": func() error {
+			_, err := api.ec2.CreateRoute(ctx, &ec2.CreateRouteInput{RouteTableId: aws.String("rtb-0123456789abcdef0")})
+			return err
+		}(),
+		"RunInstances": func() error {
+			_, err := api.ec2.RunInstances(ctx, &ec2.RunInstancesInput{MaxCount: aws.Int32(1), MinCount: aws.Int32(1)})
+			return err
+		}(),
+		"DeletePolicy": func() error {
+			_, err := api.iam.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(fakeaws.Managed)})
+			return err
+		}(),
+		"AttachRolePolicy": func() error {
+			_, err := api.iam.AttachRolePolicy(ctx, &iam.AttachRolePolicyInput{RoleName: aws.String("r"), PolicyArn: aws.String(fakeaws.Managed)})
+			return err
+		}(),
+		"CreateAccessKey":   func() error { _, err := api.iam.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{}); return err }(),
+		"DescribeInstances": func() error { _, err := api.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{}); return err }(),
+		"ListUsers":         func() error { _, err := api.iam.ListUsers(ctx, &iam.ListUsersInput{}); return err }(),
+		"GetAccountAuthorizationDetails": func() error {
+			_, err := api.iam.GetAccountAuthorizationDetails(ctx, &iam.GetAccountAuthorizationDetailsInput{})
+			return err
+		}(),
+	}
+	for name, err := range writes {
+		if err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Errorf("%s was not refused: %v", name, err)
+		}
+	}
+	if got := srv.Actions(); len(got) != 0 {
+		t.Fatalf("a refused call was sent anyway: %v", got)
+	}
+}
+
+func TestTheAllowedOperationsAreExactlyTheSevenReads(t *testing.T) {
+	want := []string{"DescribeInternetGateways", "DescribeNatGateways", "DescribeRouteTables", "DescribeSubnets", "DescribeVpcEndpoints", "GetPolicy", "GetPolicyVersion"}
+	var got []string
+	for op := range AllowedOperations {
+		got = append(got, op)
+	}
+	// sorted compare
+	for i := range got {
+		for j := i + 1; j < len(got); j++ {
+			if got[j] < got[i] {
+				got[i], got[j] = got[j], got[i]
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("allowed = %v, want %v. A new operation must be a get or a describe, and this list updated on purpose", got, want)
+	}
+}
+
+// The source itself calls only the allowed SDK operations. A write call added to the adapter fails here
+// even before the runtime guard would refuse it.
+func TestTheAdapterSourceCallsOnlyAllowedOperations(t *testing.T) {
+	src, err := os.ReadFile("awsapi.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`c\.(?:iam|ec2)\.([A-Za-z]+)\(`)
+	seen := map[string]bool{}
+	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
+		seen[m[1]] = true
+		if !AllowedOperations[m[1]] {
+			t.Errorf("the adapter calls %s, which is not an allowed operation", m[1])
+		}
+	}
+	if len(seen) != len(AllowedOperations) {
+		t.Errorf("the adapter calls %d operations, %d are allowed", len(seen), len(AllowedOperations))
+	}
+}
+
+func TestDeniedAndMissingAreClassifiedWithoutTheServicesMessage(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	api := newAPI(t, srv)
+	ctx := context.Background()
+
+	srv.Deny = true
+	for name, call := range map[string]func() error{
+		"iam": func() error { _, err := api.ManagedPolicy(ctx, fakeaws.Managed); return err },
+		"ec2": func() error { _, err := api.RouteTableFor(ctx, "", fakeaws.VPC); return err },
+	} {
+		err := call()
+		if !errors.Is(err, live.ErrDenied) {
+			t.Errorf("%s: err = %v, want denied", name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "AKIA") {
+			t.Errorf("%s: the service's message reached the error: %v", name, err)
+		}
+	}
+	srv.Deny = false
+	if _, err := api.ManagedPolicy(ctx, "arn:aws:iam::aws:policy/Nope"); !errors.Is(err, live.ErrNotFound) {
+		t.Errorf("err = %v, want not found", err)
+	}
+	if got := live.Reason(classify(errors.New("failed to retrieve credentials: x"))); got != "no credentials" {
+		t.Errorf("reason = %q", got)
+	}
+}
+
+func TestNoCredentialsAndNoRegionAreNamedBeforeAnyCall(t *testing.T) {
+	isolate(t)
+	if _, err := NewWithOptions(context.Background(), Options{Region: "eu-north-1"}); !errors.Is(err, live.ErrNoCredentials) {
+		t.Fatalf("no credentials: err = %v", err)
+	}
+	if _, err := NewWithOptions(context.Background(), Options{Creds: credentials.NewStaticCredentialsProvider("A", "B", "")}); !errors.Is(err, live.ErrNoRegion) {
+		t.Fatalf("no region: err = %v", err)
+	}
+	failing := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, errors.New("boom") })
+	if _, err := NewWithOptions(context.Background(), Options{Region: "eu-north-1", Creds: failing}); !errors.Is(err, live.ErrNoCredentials) {
+		t.Fatalf("a credential provider that fails: err = %v", err)
+	}
+}
+
+func TestEnrichThroughTheRealAdapterResolvesAManagedPolicyAndAPath(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	g := &graph.Graph{Version: 1, Resources: []graph.Resource{
+		{Address: "aws_iam_role_policy_attachment.a", Type: graph.TypeIAMPolicyAttach, Role: "r", PolicyARN: fakeaws.Managed},
+		{Address: "aws_subnet.app", Type: graph.TypeSubnet, VPCID: fakeaws.VPC, CIDRBlock: "10.0.1.0/24", Change: "create"},
+	}}
+	rep := live.Enrich(context.Background(), g, newAPI(t, srv))
+	if len(rep.Gaps) != 0 {
+		t.Fatalf("gaps: %+v", rep.Gaps)
+	}
+	for _, a := range srv.Actions() {
+		if !AllowedOperations[a] {
+			t.Fatalf("%s", a)
+		}
+	}
+	var gotPolicy, gotEndpoint bool
+	for _, r := range g.Resources {
+		gotPolicy = gotPolicy || (r.Type == graph.TypeIAMPolicy && r.ARN == fakeaws.Managed)
+		gotEndpoint = gotEndpoint || (r.Type == graph.TypeVPCGatewayEndpoint && r.ID == fakeaws.VPCE)
+	}
+	if !gotPolicy || !gotEndpoint {
+		t.Fatalf("policy %v endpoint %v", gotPolicy, gotEndpoint)
+	}
+}

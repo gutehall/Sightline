@@ -14,6 +14,15 @@ This is the gate for v1: one plan passes, one plan fails, and a broken file is n
 
 `internal/action` runs the action's own scripts offline: exit 1 and exit 2 from `sightline` both fail the step, and a download whose checksum does not match is never unpacked.
 
+## The live read
+
+The default binary is unchanged by it: the module graph has no AWS SDK, and `internal/e2e` still checks the binary links no network package. The live build is its own module (`live/`), tested in CI by its own job:
+
+- with the flag unset, the live build prints the same verdict and exits with the same code as the default build, on the v1 and v2 fixtures and on a bad input, with no credentials in the environment
+- the default build refuses `--live` with exit 2
+- with `--live` and no credentials, or a denied call, the hop stays unknown and the gap is named; it never becomes reachable
+- every request that reaches the (local, fake) AWS API is one of seven get or describe operations; a write call is refused before it is sent
+
 ## The v2 gate
 
 The same run, on the v2 fixtures (`test/fixtures/v2/`, with `rules/architect-v2.json`). The new data plane fails closed and v1 verdicts stay put:
