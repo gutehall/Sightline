@@ -11,3 +11,7 @@ Trimming: `aws_subnet.after.route_table_id` stands in for `aws_route_table_assoc
 | `failing/` | Route `0.0.0.0/0` to an internet gateway, bucket policy allows account `222222222222` `s3:GetObject` | cross-account `allow`, internet route present |
 
 The Go loader turns each plan into the graph. `test/golden/*.graph.json` are its checked-in output: `go test ./internal/loader` compares against them, and `npm test` validates them against the schema. Regenerate with `go test ./internal/loader -update`.
+
+## CloudFormation
+
+`cloudformation/{passing,failing}/` hold a JSON template and a `describe-change-set` style change set of the same shapes as the Terraform fixtures. The change set gives each resource's action, the template gives its properties. The loader tests check that they produce the same graph facts as the Terraform fixtures (`TestCloudFormationGivesTheSameFactsAsTerraform`). Golden graphs are `test/golden/cfn-*.graph.json`; they are loaded with account `111111111111` and region `eu-north-1`.

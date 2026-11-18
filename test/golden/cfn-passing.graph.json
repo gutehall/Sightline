@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "cloudformation"
+  },
+  "resources": [
+    {
+      "address": "AppRole",
+      "change": "create",
+      "type": "iam_role",
+      "name": "app",
+      "arn": "arn:aws:iam::111111111111:role/app",
+      "account_id": "111111111111",
+      "assume_role_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRole",
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "AppRole/Policies[0]",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-read",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "ReadData"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role": "app"
+    },
+    {
+      "address": "DataBucket",
+      "change": "create",
+      "type": "s3_bucket",
+      "name": "sightline-data",
+      "arn": "arn:aws:s3:::sightline-data",
+      "account_id": "111111111111"
+    },
+    {
+      "address": "DataBucketPolicy",
+      "change": "create",
+      "type": "s3_bucket_policy",
+      "bucket": "sightline-data",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:role/app"
+            },
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "Access"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "PrivateRouteTable",
+      "change": "create",
+      "type": "route_table",
+      "id": "PrivateRouteTable",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "PrivateSubnet",
+      "change": "create",
+      "type": "subnet",
+      "id": "PrivateSubnet",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "PrivateRouteTable"
+    },
+    {
+      "address": "S3Endpoint",
+      "change": "create",
+      "type": "vpc_gateway_endpoint",
+      "id": "S3Endpoint",
+      "vpc_id": "vpc-0aaa",
+      "service": "com.amazonaws.eu-north-1.s3",
+      "route_tables": [
+        "PrivateRouteTable"
+      ]
+    },
+    {
+      "address": "S3Endpoint/route/PrivateRouteTable",
+      "change": "create",
+      "type": "route",
+      "route_table": "PrivateRouteTable",
+      "destination": "prefix-list:com.amazonaws.eu-north-1.s3",
+      "target_kind": "vpc_gateway_endpoint",
+      "target": "S3Endpoint"
+    }
+  ],
+  "skipped": [
+    {
+      "address": "AppLogs",
+      "type": "AWS::Logs::LogGroup"
+    }
+  ]
+}
