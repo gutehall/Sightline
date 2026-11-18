@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "terraform"
+  },
+  "resources": [
+    {
+      "address": "aws_subnet.app",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-app",
+      "vpc_id": "vpc-spoke",
+      "cidr_block": "10.1.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-app"
+    },
+    {
+      "address": "aws_route_table.app",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-app",
+      "vpc_id": "vpc-spoke"
+    },
+    {
+      "address": "aws_route.app_default",
+      "change": "create",
+      "type": "route",
+      "route_table": "rtb-app",
+      "destination": "0.0.0.0/0",
+      "target_kind": "transit_gateway",
+      "target": "tgw-1"
+    },
+    {
+      "address": "aws_ec2_transit_gateway.main",
+      "change": "create",
+      "type": "transit_gateway",
+      "id": "tgw-1",
+      "default_route_table_association": false,
+      "default_route_table_propagation": false
+    },
+    {
+      "address": "aws_ec2_transit_gateway_vpc_attachment.spoke",
+      "change": "create",
+      "type": "transit_gateway_attachment",
+      "id": "tgw-attach-spoke",
+      "vpc_id": "vpc-spoke",
+      "route_table": "tgw-rtb-spokes",
+      "subnets": [
+        "subnet-app"
+      ],
+      "transit_gateway": "tgw-1"
+    },
+    {
+      "address": "aws_ec2_transit_gateway_vpc_attachment.egress",
+      "change": "create",
+      "type": "transit_gateway_attachment",
+      "id": "tgw-attach-egress",
+      "vpc_id": "vpc-egress",
+      "subnets": [
+        "subnet-egress-attach"
+      ],
+      "transit_gateway": "tgw-1"
+    },
+    {
+      "address": "aws_ec2_transit_gateway_route_table.spokes",
+      "change": "create",
+      "type": "transit_gateway_route_table",
+      "id": "tgw-rtb-spokes",
+      "transit_gateway": "tgw-1"
+    },
+    {
+      "address": "aws_ec2_transit_gateway_route.spokes_default",
+      "change": "create",
+      "type": "transit_gateway_route",
+      "route_table": "tgw-rtb-spokes",
+      "destination": "0.0.0.0/0",
+      "attachment": "tgw-attach-egress"
+    },
+    {
+      "address": "aws_subnet.egress_attach",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-egress-attach",
+      "vpc_id": "vpc-egress",
+      "cidr_block": "10.2.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-egress-attach"
+    },
+    {
+      "address": "aws_subnet.egress_public",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-egress-public",
+      "vpc_id": "vpc-egress",
+      "cidr_block": "10.2.0.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-egress-public"
+    },
+    {
+      "address": "aws_route_table.egress_attach",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-egress-attach",
+      "vpc_id": "vpc-egress"
+    },
+    {
+      "address": "aws_route_table.egress_public",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-egress-public",
+      "vpc_id": "vpc-egress"
+    },
+    {
+      "address": "aws_internet_gateway.egress",
+      "change": "create",
+      "type": "internet_gateway",
+      "id": "igw-egress",
+      "vpc_id": "vpc-egress"
+    },
+    {
+      "address": "aws_nat_gateway.egress",
+      "change": "create",
+      "type": "nat_gateway",
+      "id": "nat-egress",
+      "subnet": "subnet-egress-public"
+    },
+    {
+      "address": "aws_route.attach_default",
+      "change": "create",
+      "type": "route",
+      "route_table": "rtb-egress-attach",
+      "destination": "0.0.0.0/0",
+      "target_kind": "nat_gateway",
+      "target": "nat-egress"
+    },
+    {
+      "address": "aws_route.public_default",
+      "change": "create",
+      "type": "route",
+      "route_table": "rtb-egress-public",
+      "destination": "0.0.0.0/0",
+      "target_kind": "internet_gateway",
+      "target": "igw-egress"
+    }
+  ]
+}

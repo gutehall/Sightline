@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "path:aws_subnet.app:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.app",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "reachable",
+      "evidence": [
+        "subnet:aws_subnet.app",
+        "route-table:aws_route_table.app",
+        "route:aws_route.app_default",
+        "transit-gateway:aws_ec2_transit_gateway.main",
+        "tgw-attachment:aws_ec2_transit_gateway_vpc_attachment.spoke",
+        "tgw-route-table:aws_ec2_transit_gateway_route_table.spokes",
+        "tgw-route:aws_ec2_transit_gateway_route.spokes_default",
+        "tgw-attachment:aws_ec2_transit_gateway_vpc_attachment.egress",
+        "egress-subnet:aws_subnet.egress_attach",
+        "route-table:aws_route_table.egress_attach",
+        "route:aws_route.attach_default",
+        "nat-gateway:aws_nat_gateway.egress",
+        "subnet:aws_subnet.egress_public",
+        "route-table:aws_route_table.egress_public",
+        "route:aws_route.public_default",
+        "internet-gateway:aws_internet_gateway.egress"
+      ]
+    },
+    {
+      "id": "path:aws_subnet.egress_attach:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.egress_attach",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "reachable",
+      "evidence": [
+        "subnet:aws_subnet.egress_attach",
+        "route-table:aws_route_table.egress_attach",
+        "route:aws_route.attach_default",
+        "nat-gateway:aws_nat_gateway.egress",
+        "subnet:aws_subnet.egress_public",
+        "route-table:aws_route_table.egress_public",
+        "route:aws_route.public_default",
+        "internet-gateway:aws_internet_gateway.egress"
+      ]
+    },
+    {
+      "id": "path:aws_subnet.egress_public:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.egress_public",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "unknown",
+      "evidence": [
+        "subnet:aws_subnet.egress_public",
+        "route-table:aws_route_table.egress_public",
+        "route:aws_route.public_default",
+        "internet-gateway:igw-egress",
+        "unknown:a public IP for the workload is not modeled"
+      ]
+    }
+  ]
+}

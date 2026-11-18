@@ -53,7 +53,8 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 		return nil, nil, fmt.Errorf("%w: missing format_version or resource_changes", ErrInvalidPlan)
 	}
 	rep := &Report{}
-	assoc := map[string]string{} // subnet id -> route table id
+	assoc := map[string]string{}    // subnet id -> route table id
+	tgwAssoc := map[string]string{} // Transit Gateway attachment id -> Transit Gateway route table id
 
 	g := &graph.Graph{
 		Version:   graph.Version,
@@ -67,6 +68,20 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 		}
 		if rc.Change.After != nil {
 			scrub(rc.Change.After, rc.Address, "after", rep)
+		}
+		switch rc.Type {
+		case "aws_ec2_transit_gateway_route_table_association":
+			// Folded into the attachment's route_table; not a node and not skipped.
+			a := attrs(rc.Change.After)
+			if att := a.str("transit_gateway_attachment_id"); att != "" {
+				tgwAssoc[att] = a.str("transit_gateway_route_table_id")
+			}
+			continue
+		case "aws_ec2_transit_gateway_route_table_propagation":
+			// Propagation only adds VPC CIDR routes. Routes from other attachment kinds (VPN,
+			// Direct Connect, peering) are not modeled, and the path engine treats a Transit
+			// Gateway with those in the plan as not fully described.
+			continue
 		}
 		if rc.Type == "aws_route_table_association" {
 			// Folded into the subnet's route_table; not a node and not skipped.
@@ -102,8 +117,21 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 			}
 		}
 	}
+	for i := range g.Resources {
+		if n := &g.Resources[i]; n.Type == graph.TypeTransitGatewayAttachment {
+			if rt, ok := tgwAssoc[n.ID]; ok {
+				n.RouteTable = rt
+			}
+		}
+	}
 	synthesizeEndpointRoutes(g)
 	return g, rep, nil
+}
+
+// enabled reads a Terraform "enable"/"disable" attribute. Absent means the provider default: enable.
+func enabled(a attrs, k string) *bool {
+	v := a.str(k) != "disable"
+	return &v
 }
 
 func secretDroppedFor(rep *Report, address string) bool {
@@ -185,6 +213,19 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		base.Type, base.RouteTable = graph.TypeRoute, a.str("route_table_id")
 		base.Destination = firstNonEmpty(a.str("destination_cidr_block"), a.str("destination_ipv6_cidr_block"), a.str("destination_prefix_list_id"))
 		base.TargetKind, base.Target = routeTarget(a)
+	case "aws_ec2_transit_gateway":
+		base.Type, base.ID = graph.TypeTransitGateway, a.str("id")
+		base.DefaultAssociation = enabled(a, "default_route_table_association")
+		base.DefaultPropagation = enabled(a, "default_route_table_propagation")
+	case "aws_ec2_transit_gateway_vpc_attachment":
+		base.Type, base.ID, base.TransitGateway = graph.TypeTransitGatewayAttachment, a.str("id"), a.str("transit_gateway_id")
+		base.VPCID, base.Subnets = a.str("vpc_id"), a.strs("subnet_ids")
+	case "aws_ec2_transit_gateway_route_table":
+		base.Type, base.ID, base.TransitGateway = graph.TypeTransitGatewayRouteTable, a.str("id"), a.str("transit_gateway_id")
+	case "aws_ec2_transit_gateway_route":
+		base.Type, base.RouteTable = graph.TypeTransitGatewayRoute, a.str("transit_gateway_route_table_id")
+		base.Destination, base.Attachment = a.str("destination_cidr_block"), a.str("transit_gateway_attachment_id")
+		base.Blackhole, _ = a["blackhole"].(bool)
 	case "aws_nat_gateway":
 		base.Type, base.ID, base.Subnet = graph.TypeNATGateway, a.str("id"), a.str("subnet_id")
 	case "aws_internet_gateway":
@@ -220,9 +261,12 @@ func routeTarget(a attrs) (kind, target string) {
 	case a.str("vpc_endpoint_id") != "":
 		return graph.TargetGatewayEndpoint, a.str("vpc_endpoint_id")
 	}
-	// Not modeled in v1 (Transit Gateway, peering, network interface, ...): keep the id so the
-	// path engine can name what it cannot prove.
-	for _, k := range []string{"transit_gateway_id", "vpc_peering_connection_id", "network_interface_id", "egress_only_gateway_id", "carrier_gateway_id", "local_gateway_id", "core_network_arn", "instance_id"} {
+	if a.str("transit_gateway_id") != "" {
+		return graph.TargetTransitGateway, a.str("transit_gateway_id")
+	}
+	// Not modeled (peering, network interface, ...): keep the id so the path engine can name
+	// what it cannot prove.
+	for _, k := range []string{"vpc_peering_connection_id", "network_interface_id", "egress_only_gateway_id", "carrier_gateway_id", "local_gateway_id", "core_network_arn", "instance_id"} {
 		if v := a.str(k); v != "" {
 			return graph.TargetOther, v
 		}

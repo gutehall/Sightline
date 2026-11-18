@@ -281,7 +281,7 @@ func TestOneFindingPerSubnetInStableOrder(t *testing.T) {
 }
 
 func TestGoldenVerdicts(t *testing.T) {
-	for _, name := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall"} {
+	for _, name := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress"} {
 		t.Run(name, func(t *testing.T) {
 			v := verdict.New(EvaluateS3Reach(tf(t, name)))
 			path := filepath.Join(golden, "path-"+name+".verdict.json")
@@ -352,7 +352,7 @@ func TestEveryNetworkACLResourceTypeIsRecognized(t *testing.T) {
 
 func TestRouteToATransitGatewayIsUnknown(t *testing.T) {
 	f := one(t, tf(t, "tgw"), "aws_subnet.private")
-	if f.Result != verdict.Unknown || !hasEvidence(f, "route to a Transit Gateway tgw-0abc is not modeled") {
+	if f.Result != verdict.Unknown || !hasEvidence(f, "Transit Gateway tgw-0abc is not in the plan") {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -413,16 +413,17 @@ func TestLoadersKeepTheIDOfAnUnmodeledRouteTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []string{"tgw-1", "pcx-1"} {
-		if r := g.Resources[i]; r.TargetKind != graph.TargetOther || r.Target != want {
-			t.Fatalf("%+v", r)
-		}
+	if r := g.Resources[0]; r.TargetKind != graph.TargetTransitGateway || r.Target != "tgw-1" {
+		t.Fatalf("%+v", r)
+	}
+	if r := g.Resources[1]; r.TargetKind != graph.TargetOther || r.Target != "pcx-1" {
+		t.Fatalf("%+v", r)
 	}
 	c, _, err := loader.ParseCloudFormationTemplate([]byte(`{"Resources":{"R":{"Type":"AWS::EC2::Route","Properties":{"RouteTableId":"rt","DestinationCidrBlock":"1.0.0.0/8","TransitGatewayId":"tgw-2"}}}}`), loader.CFNOptions{}, "cloudformation")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := c.Resources[0]; r.TargetKind != graph.TargetOther || r.Target != "tgw-2" {
+	if r := c.Resources[0]; r.TargetKind != graph.TargetTransitGateway || r.Target != "tgw-2" {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -430,7 +431,7 @@ func TestLoadersKeepTheIDOfAnUnmodeledRouteTarget(t *testing.T) {
 // Unknown is never reachable: across every fixture and synthetic graph in this package.
 func TestUnknownEvidenceIsNeverStoredAsReachable(t *testing.T) {
 	var graphs []*graph.Graph
-	for _, n := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall"} {
+	for _, n := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress"} {
 		graphs = append(graphs, tf(t, n))
 	}
 	for _, f := range [][]graph.Resource{
@@ -470,5 +471,271 @@ func TestAProofRequiringRuleFailsOnUnknown(t *testing.T) {
 	noPath := func(f verdict.Finding) bool { return f.Proves(verdict.Unreachable) }
 	if noPath(one(t, tf(t, "tgw"), "aws_subnet.private")) {
 		t.Fatal("a rule requiring unreachable passed on unknown")
+	}
+}
+
+// --- Transit Gateway ---
+
+func subnetOf(g *graph.Graph, address string) graph.Resource {
+	for _, r := range g.Resources {
+		if r.Address == address {
+			return r
+		}
+	}
+	return graph.Resource{}
+}
+
+func TestTransitGatewayEgressFixtureIsReachable(t *testing.T) {
+	g := tf(t, "tgw-egress")
+	f := one(t, g, "aws_subnet.app")
+	want := []string{
+		"subnet:aws_subnet.app", "route-table:aws_route_table.app", "route:aws_route.app_default",
+		"transit-gateway:aws_ec2_transit_gateway.main", "tgw-attachment:aws_ec2_transit_gateway_vpc_attachment.spoke",
+		"tgw-route-table:aws_ec2_transit_gateway_route_table.spokes", "tgw-route:aws_ec2_transit_gateway_route.spokes_default",
+		"tgw-attachment:aws_ec2_transit_gateway_vpc_attachment.egress",
+		"egress-subnet:aws_subnet.egress_attach", "route-table:aws_route_table.egress_attach", "route:aws_route.attach_default",
+		"nat-gateway:aws_nat_gateway.egress", "subnet:aws_subnet.egress_public", "route-table:aws_route_table.egress_public",
+		"route:aws_route.public_default", "internet-gateway:aws_internet_gateway.egress",
+	}
+	if f.Result != verdict.Reachable || !reflect.DeepEqual(f.Evidence, want) {
+		t.Fatalf("%+v", f)
+	}
+	// The egress VPC's own subnets are judged on their own routes, as before.
+	if e := one(t, g, "aws_subnet.egress_attach"); e.Result != verdict.Reachable {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func tgwWorld(mutate func(g *graph.Graph)) *graph.Graph {
+	g := &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "app", Type: graph.TypeSubnet, ID: "s-app", VPCID: "vpc-a", RouteTable: "rt-app"},
+		{Address: "rt-app", Type: graph.TypeRouteTable, ID: "rt-app"},
+		route("r-app", "rt-app", "0.0.0.0/0", graph.TargetTransitGateway, "tgw"),
+		{Address: "tgw", Type: graph.TypeTransitGateway, ID: "tgw"},
+		{Address: "att-a", Type: graph.TypeTransitGatewayAttachment, ID: "att-a", TransitGateway: "tgw", VPCID: "vpc-a", Subnets: []string{"s-app"}, RouteTable: "tgw-rt"},
+		{Address: "att-e", Type: graph.TypeTransitGatewayAttachment, ID: "att-e", TransitGateway: "tgw", VPCID: "vpc-e", Subnets: []string{"s-e"}},
+		{Address: "tgw-rt", Type: graph.TypeTransitGatewayRouteTable, ID: "tgw-rt", TransitGateway: "tgw"},
+		{Address: "tgw-r", Type: graph.TypeTransitGatewayRoute, RouteTable: "tgw-rt", Destination: "0.0.0.0/0", Attachment: "att-e"},
+		{Address: "s-e", Type: graph.TypeSubnet, ID: "s-e", VPCID: "vpc-e", RouteTable: "rt-e"},
+		{Address: "s-pub", Type: graph.TypeSubnet, ID: "s-pub", VPCID: "vpc-e", RouteTable: "rt-pub"},
+		{Address: "rt-e", Type: graph.TypeRouteTable, ID: "rt-e"},
+		{Address: "rt-pub", Type: graph.TypeRouteTable, ID: "rt-pub"},
+		route("r-e", "rt-e", "0.0.0.0/0", graph.TargetNATGateway, "nat"),
+		route("r-pub", "rt-pub", "0.0.0.0/0", graph.TargetInternetGateway, "igw"),
+		{Address: "nat", Type: graph.TypeNATGateway, ID: "nat", Subnet: "s-pub"},
+		{Address: "igw", Type: graph.TypeInternetGateway, ID: "igw"},
+	}}
+	if mutate != nil {
+		mutate(g)
+	}
+	return g
+}
+
+func drop(g *graph.Graph, address string) {
+	var out []graph.Resource
+	for _, r := range g.Resources {
+		if r.Address != address {
+			out = append(out, r)
+		}
+	}
+	g.Resources = out
+}
+
+func set(g *graph.Graph, address string, f func(r *graph.Resource)) {
+	for i := range g.Resources {
+		if g.Resources[i].Address == address {
+			f(&g.Resources[i])
+		}
+	}
+}
+
+func TestTransitGatewayPathAndEveryBreak(t *testing.T) {
+	for name, c := range map[string]struct {
+		mutate func(g *graph.Graph)
+		want   string
+		last   string
+	}{
+		"complete":                    {nil, verdict.Reachable, "internet-gateway:igw"},
+		"Transit Gateway not in plan": {func(g *graph.Graph) { drop(g, "tgw") }, verdict.Unknown, "Transit Gateway tgw is not in the plan"},
+		"subnet VPC not known":        {func(g *graph.Graph) { set(g, "app", func(r *graph.Resource) { r.VPCID = "" }) }, verdict.Unknown, "the subnet's VPC is not in the plan"},
+		"no attachment for the VPC":   {func(g *graph.Graph) { drop(g, "att-a") }, verdict.Unknown, "no attachment of VPC vpc-a"},
+		"default route table in use":  {func(g *graph.Graph) { set(g, "att-a", func(r *graph.Resource) { r.RouteTable = "" }) }, verdict.Unknown, "default route table, which the plan does not describe"},
+		"default association disabled": {func(g *graph.Graph) {
+			off := false
+			set(g, "att-a", func(r *graph.Resource) { r.RouteTable = "" })
+			set(g, "tgw", func(r *graph.Resource) { r.DefaultAssociation = &off })
+		}, verdict.Unreachable, "missing:association of the attachment"},
+		"route table not in plan":       {func(g *graph.Graph) { drop(g, "tgw-rt") }, verdict.Unknown, "Transit Gateway route table tgw-rt is not in the plan"},
+		"no default route":              {func(g *graph.Graph) { drop(g, "tgw-r") }, verdict.Unreachable, "missing:default route in the Transit Gateway route table"},
+		"blackhole":                     {func(g *graph.Graph) { set(g, "tgw-r", func(r *graph.Resource) { r.Blackhole = true }) }, verdict.Unreachable, "is a blackhole"},
+		"egress attachment not in plan": {func(g *graph.Graph) { drop(g, "att-e") }, verdict.Unknown, "attachment att-e is not in the plan"},
+		"egress attachment no subnets":  {func(g *graph.Graph) { set(g, "att-e", func(r *graph.Resource) { r.Subnets = nil }) }, verdict.Unknown, "egress attachment's subnets are not in the plan"},
+		"egress subnet not in plan":     {func(g *graph.Graph) { drop(g, "s-e") }, verdict.Unknown, "egress subnet s-e is not in the plan"},
+		"egress subnet no route table":  {func(g *graph.Graph) { set(g, "s-e", func(r *graph.Resource) { r.RouteTable = "" }) }, verdict.Unknown, "no route table in the plan"},
+		"egress subnet no default":      {func(g *graph.Graph) { drop(g, "r-e") }, verdict.Unreachable, "missing:default route in the egress subnet's route table"},
+		"egress NAT without internet":   {func(g *graph.Graph) { drop(g, "r-pub") }, verdict.Unreachable, "missing:default route in the NAT gateway's route table"},
+		"egress default to a second Transit Gateway": {func(g *graph.Graph) {
+			set(g, "r-e", func(r *graph.Resource) { r.TargetKind, r.Target = graph.TargetTransitGateway, "tgw2" })
+		}, verdict.Unknown, "a second Transit Gateway hop is not modeled"},
+		"egress unmodeled route": {func(g *graph.Graph) {
+			g.Resources = append(g.Resources, route("x", "rt-e", "203.0.113.0/24", graph.TargetOther, "pcx-1"))
+		}, verdict.Unknown, "VPC peering connection pcx-1 is not modeled"},
+	} {
+		f := one(t, tgwWorld(c.mutate), "app")
+		if f.Result != c.want || !hasEvidence(f, c.last) {
+			t.Errorf("%s: %+v, want %s with %q", name, f, c.want, c.last)
+		}
+	}
+}
+
+func TestTransitGatewayRoutesTheModelCannotFullyDescribeStayUnknown(t *testing.T) {
+	// A VPN or peering attachment in the plan may add a default route the plan does not list.
+	g := tgwWorld(func(g *graph.Graph) { drop(g, "tgw-r") })
+	g.Skipped = []graph.Skipped{{Address: "vpn", Type: "aws_vpn_connection"}}
+	f := one(t, g, "app")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "not modeled (peering, VPN, Direct Connect)") {
+		t.Fatalf("%+v", f)
+	}
+	for _, typ := range []string{"aws_ec2_transit_gateway_peering_attachment", "aws_dx_gateway_association", "AWS::EC2::TransitGatewayPeeringAttachment", "aws_vpn_gateway"} {
+		g := tgwWorld(func(g *graph.Graph) { drop(g, "tgw-r") })
+		g.Skipped = []graph.Skipped{{Address: "x", Type: typ}}
+		if f := one(t, g, "app"); f.Result != verdict.Unknown {
+			t.Errorf("%s: %+v", typ, f)
+		}
+	}
+	// With nothing opaque in the plan, a missing default route is a proved gap.
+	if f := one(t, tgwWorld(func(g *graph.Graph) { drop(g, "tgw-r") }), "app"); f.Result != verdict.Unreachable {
+		t.Errorf("%+v", f)
+	}
+}
+
+func TestEveryEgressSubnetMustReach(t *testing.T) {
+	both := func(g *graph.Graph) {
+		set(g, "att-e", func(r *graph.Resource) { r.Subnets = []string{"s-e", "s-e2"} })
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "s-e2", Type: graph.TypeSubnet, ID: "s-e2", VPCID: "vpc-e", RouteTable: "rt-e2"},
+			graph.Resource{Address: "rt-e2", Type: graph.TypeRouteTable, ID: "rt-e2"})
+	}
+	// Second subnet has no default route: one reaches, one does not -> not provable.
+	f := one(t, tgwWorld(both), "app")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "unknown:the egress attachment's subnets do not all reach S3") {
+		t.Fatalf("%+v", f)
+	}
+	// Both reach.
+	f = one(t, tgwWorld(func(g *graph.Graph) {
+		both(g)
+		g.Resources = append(g.Resources, route("r-e2", "rt-e2", "0.0.0.0/0", graph.TargetNATGateway, "nat"))
+	}), "app")
+	if f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+	// Neither reaches.
+	f = one(t, tgwWorld(func(g *graph.Graph) { both(g); drop(g, "r-e") }), "app")
+	if f.Result != verdict.Unreachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestAGatewayEndpointInTheEgressVPCDoesNotServeTransitTraffic(t *testing.T) {
+	g := tgwWorld(func(g *graph.Graph) {
+		drop(g, "r-e")
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "ep", Type: graph.TypeVPCGatewayEndpoint, ID: "vpce-s3", Service: "com.amazonaws.eu-north-1.s3"},
+			route("r-ep", "rt-e", "pl", graph.TargetGatewayEndpoint, "vpce-s3"))
+	})
+	f := one(t, g, "app")
+	if f.Result != verdict.Unreachable || !hasEvidence(f, "gateway endpoint vpce-s3 does not serve traffic that arrives through a Transit Gateway") {
+		t.Fatalf("%+v", f)
+	}
+	// The egress subnet itself, whose own traffic does use the endpoint, is still reachable.
+	if e := one(t, g, "s-e"); e.Result != verdict.Reachable {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func TestNonDefaultPublicRouteToATransitGatewayIsUnknownAndPrivateOnesAreIgnored(t *testing.T) {
+	for dest, want := range map[string]string{"203.0.113.0/24": verdict.Unknown, "pl-123": verdict.Unknown, "10.50.0.0/16": verdict.Reachable} {
+		g := tgwWorld(func(g *graph.Graph) {
+			g.Resources = append(g.Resources, route("x", "rt-app", dest, graph.TargetTransitGateway, "tgw"))
+		})
+		if f := one(t, g, "app"); f.Result != want {
+			t.Errorf("%s: %+v, want %s", dest, f, want)
+		}
+	}
+}
+
+func TestTransitGatewayCloudFormationGivesTheSameResultAsTerraform(t *testing.T) {
+	tpl := `{"Resources":{
+	 "AppSubnet":{"Type":"AWS::EC2::Subnet","Properties":{"VpcId":"vpc-a","CidrBlock":"10.1.1.0/24"}},
+	 "AppRT":{"Type":"AWS::EC2::RouteTable","Properties":{"VpcId":"vpc-a"}},
+	 "AppAssoc":{"Type":"AWS::EC2::SubnetRouteTableAssociation","Properties":{"SubnetId":{"Ref":"AppSubnet"},"RouteTableId":{"Ref":"AppRT"}}},
+	 "AppDefault":{"Type":"AWS::EC2::Route","Properties":{"RouteTableId":{"Ref":"AppRT"},"DestinationCidrBlock":"0.0.0.0/0","TransitGatewayId":{"Ref":"Tgw"}}},
+	 "Tgw":{"Type":"AWS::EC2::TransitGateway","Properties":{"DefaultRouteTableAssociation":"disable","DefaultRouteTablePropagation":"disable"}},
+	 "AttA":{"Type":"AWS::EC2::TransitGatewayAttachment","Properties":{"TransitGatewayId":{"Ref":"Tgw"},"VpcId":"vpc-a","SubnetIds":[{"Ref":"AppSubnet"}]}},
+	 "AttE":{"Type":"AWS::EC2::TransitGatewayAttachment","Properties":{"TransitGatewayId":{"Ref":"Tgw"},"VpcId":"vpc-e","SubnetIds":[{"Ref":"EgressSubnet"}]}},
+	 "TgwRT":{"Type":"AWS::EC2::TransitGatewayRouteTable","Properties":{"TransitGatewayId":{"Ref":"Tgw"}}},
+	 "TgwAssoc":{"Type":"AWS::EC2::TransitGatewayRouteTableAssociation","Properties":{"TransitGatewayAttachmentId":{"Ref":"AttA"},"TransitGatewayRouteTableId":{"Ref":"TgwRT"}}},
+	 "TgwDefault":{"Type":"AWS::EC2::TransitGatewayRoute","Properties":{"TransitGatewayRouteTableId":{"Ref":"TgwRT"},"DestinationCidrBlock":"0.0.0.0/0","TransitGatewayAttachmentId":{"Ref":"AttE"}}},
+	 "EgressSubnet":{"Type":"AWS::EC2::Subnet","Properties":{"VpcId":"vpc-e","CidrBlock":"10.2.1.0/24"}},
+	 "EgressRT":{"Type":"AWS::EC2::RouteTable","Properties":{"VpcId":"vpc-e"}},
+	 "EgressAssoc":{"Type":"AWS::EC2::SubnetRouteTableAssociation","Properties":{"SubnetId":{"Ref":"EgressSubnet"},"RouteTableId":{"Ref":"EgressRT"}}},
+	 "EgressDefault":{"Type":"AWS::EC2::Route","Properties":{"RouteTableId":{"Ref":"EgressRT"},"DestinationCidrBlock":"0.0.0.0/0","NatGatewayId":{"Ref":"Nat"}}},
+	 "PubSubnet":{"Type":"AWS::EC2::Subnet","Properties":{"VpcId":"vpc-e","CidrBlock":"10.2.0.0/24"}},
+	 "PubRT":{"Type":"AWS::EC2::RouteTable","Properties":{"VpcId":"vpc-e"}},
+	 "PubAssoc":{"Type":"AWS::EC2::SubnetRouteTableAssociation","Properties":{"SubnetId":{"Ref":"PubSubnet"},"RouteTableId":{"Ref":"PubRT"}}},
+	 "PubDefault":{"Type":"AWS::EC2::Route","Properties":{"RouteTableId":{"Ref":"PubRT"},"DestinationCidrBlock":"0.0.0.0/0","GatewayId":{"Ref":"Igw"}}},
+	 "Igw":{"Type":"AWS::EC2::InternetGateway"},
+	 "Nat":{"Type":"AWS::EC2::NatGateway","Properties":{"SubnetId":{"Ref":"PubSubnet"}}}}}`
+	g, _, err := loader.ParseCloudFormationTemplate([]byte(tpl), loader.CFNOptions{}, "cloudformation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := one(t, g, "AppSubnet"); f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestExistingV1FixturesAreUnchangedWithNoTransitGatewayPresent(t *testing.T) {
+	want := map[string]string{"passing": verdict.Reachable, "noroute": verdict.Unreachable, "nat": verdict.Reachable, "failing": verdict.Unknown}
+	for name, result := range want {
+		g := tf(t, name)
+		for _, r := range g.Resources {
+			if strings.Contains(r.Type, "transit_gateway") {
+				t.Fatalf("%s has a Transit Gateway", name)
+			}
+		}
+		if f := one(t, g, "aws_subnet.private"); f.Result != result {
+			t.Errorf("%s: %+v, want %s", name, f, result)
+		}
+	}
+}
+
+func TestTerraformLoaderReadsTheTransitGatewayResources(t *testing.T) {
+	g := tf(t, "tgw-egress")
+	var tgw, att, rt, rte graph.Resource
+	for _, r := range g.Resources {
+		switch r.Address {
+		case "aws_ec2_transit_gateway.main":
+			tgw = r
+		case "aws_ec2_transit_gateway_vpc_attachment.spoke":
+			att = r
+		case "aws_ec2_transit_gateway_route_table.spokes":
+			rt = r
+		case "aws_ec2_transit_gateway_route.spokes_default":
+			rte = r
+		}
+	}
+	if tgw.DefaultAssociation == nil || *tgw.DefaultAssociation {
+		t.Fatalf("default association = %v, want disabled", tgw.DefaultAssociation)
+	}
+	if att.RouteTable != "tgw-rtb-spokes" || att.TransitGateway != "tgw-1" || att.VPCID != "vpc-spoke" || !reflect.DeepEqual(att.Subnets, []string{"subnet-app"}) {
+		t.Fatalf("%+v", att)
+	}
+	if rt.TransitGateway != "tgw-1" || rte.Attachment != "tgw-attach-egress" || rte.Destination != "0.0.0.0/0" {
+		t.Fatalf("rt=%+v rte=%+v", rt, rte)
+	}
+	// Associations and propagations are folded in, not skipped.
+	if len(g.Skipped) != 0 {
+		t.Fatalf("skipped = %+v", g.Skipped)
 	}
 }
