@@ -41,9 +41,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: gutehall/Sightline@v0.1.0
+      - uses: gutehall/Sightline@v0.1.1
         with:
-          version: v0.1.0
+          version: v0.1.1
           plan: infra/plan.json
           rules: infra/sightline-rules.yaml
 ```
