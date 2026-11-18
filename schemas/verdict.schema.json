@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sightline.dev/schemas/verdict.schema.json",
+  "title": "Sightline verdict",
+  "description": "Fields and result words: DM3-881 / docs/decisions/0002-verdict.md. Findings are ordered by kind, subject, resource, action.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "findings"],
+  "properties": {
+    "version": { "const": 1 },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "subject", "action", "resource", "result", "evidence"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/safeString" },
+        "kind": { "enum": ["identity", "path", "rule"] },
+        "subject": { "$ref": "common.schema.json#/$defs/safeString" },
+        "action": { "$ref": "common.schema.json#/$defs/safeString" },
+        "resource": { "$ref": "common.schema.json#/$defs/safeString" },
+        "result": { "enum": ["allow", "deny", "reachable", "unreachable", "unknown"] },
+        "evidence": {
+          "description": "A statement id, or the hop list.",
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/safeString" },
+            { "$ref": "common.schema.json#/$defs/safeStringList" }
+          ]
+        },
+        "rule_id": { "$ref": "common.schema.json#/$defs/safeString" }
+      }
+    }
+  }
+}

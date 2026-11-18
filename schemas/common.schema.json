@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sightline.dev/schemas/common.schema.json",
+  "title": "Shared definitions",
+  "$defs": {
+    "safeString": {
+      "description": "A string that must not contain a private-key header or an access-key id (see docs/review-boundary.md).",
+      "type": "string",
+      "not": {
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}"
+      }
+    },
+    "safeStringList": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/safeString" }
+    },
+    "stringOrList": {
+      "oneOf": [
+        { "$ref": "#/$defs/safeString" },
+        { "$ref": "#/$defs/safeStringList" }
+      ]
+    },
+    "principal": {
+      "oneOf": [
+        { "const": "*" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "AWS": { "$ref": "#/$defs/stringOrList" },
+            "Service": { "$ref": "#/$defs/stringOrList" },
+            "Federated": { "$ref": "#/$defs/stringOrList" },
+            "CanonicalUser": { "$ref": "#/$defs/stringOrList" }
+          }
+        }
+      ]
+    },
+    "policyStatement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Effect"],
+      "properties": {
+        "Sid": { "$ref": "#/$defs/safeString" },
+        "Effect": { "enum": ["Allow", "Deny"] },
+        "Principal": { "$ref": "#/$defs/principal" },
+        "NotPrincipal": { "$ref": "#/$defs/principal" },
+        "Action": { "$ref": "#/$defs/stringOrList" },
+        "NotAction": { "$ref": "#/$defs/stringOrList" },
+        "Resource": { "$ref": "#/$defs/stringOrList" },
+        "NotResource": { "$ref": "#/$defs/stringOrList" },
+        "Condition": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                { "$ref": "#/$defs/safeString" },
+                { "type": "boolean" },
+                { "type": "number" },
+                {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      { "$ref": "#/$defs/safeString" },
+                      { "type": "boolean" },
+                      { "type": "number" }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "policyDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Statement"],
+      "properties": {
+        "Version": { "enum": ["2012-10-17", "2008-10-17"] },
+        "Id": { "$ref": "#/$defs/safeString" },
+        "Statement": {
+          "oneOf": [
+            { "$ref": "#/$defs/policyStatement" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/$defs/policyStatement" }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
