@@ -1,0 +1,103 @@
+name: Sightline review
+description: Review a Terraform plan, CloudFormation change set, or CDK synth directory against your architect's rules, offline.
+author: gutehall
+
+inputs:
+  version:
+    description: The released Sightline version to install, for example v0.1.0. The binary is downloaded and checked against the release checksums; it is never built from the pull request branch.
+    required: true
+  plan:
+    description: Path to the plan, in the checked-out repository. A Terraform plan JSON file, a CloudFormation change set or template, or a CDK synth directory.
+    required: true
+  rules:
+    description: Path to the architect rule file, in the checked-out repository.
+    required: true
+  scp:
+    description: Path to a local service control policy JSON file to apply. Optional.
+    required: false
+    default: ""
+  template:
+    description: The template a CloudFormation change set applies. Required with a change set.
+    required: false
+    default: ""
+  account-id:
+    description: Fills AWS::AccountId for CloudFormation and CDK inputs. Optional.
+    required: false
+    default: ""
+  region:
+    description: Fills AWS::Region for CloudFormation and CDK inputs. Optional.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Sightline
+      shell: bash
+      env:
+        SIGHTLINE_VERSION: ${{ inputs.version }}
+        SIGHTLINE_RUNNER_OS: ${{ runner.os }}
+        SIGHTLINE_RUNNER_ARCH: ${{ runner.arch }}
+        SIGHTLINE_TEMP: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+
+        # A strict version keeps the download URL under our control.
+        if ! [[ "$SIGHTLINE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::version must look like v1.2.3, got '$SIGHTLINE_VERSION'"
+          exit 2
+        fi
+
+        case "$SIGHTLINE_RUNNER_OS" in
+          Linux) os=linux ;;
+          macOS) os=darwin ;;
+          *) echo "::error::unsupported runner OS $SIGHTLINE_RUNNER_OS"; exit 2 ;;
+        esac
+        case "$SIGHTLINE_RUNNER_ARCH" in
+          X64) arch=amd64 ;;
+          ARM64) arch=arm64 ;;
+          *) echo "::error::unsupported runner architecture $SIGHTLINE_RUNNER_ARCH"; exit 2 ;;
+        esac
+
+        base="https://github.com/gutehall/Sightline/releases/download/${SIGHTLINE_VERSION}"
+        asset="sightline_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz"
+        dir="${SIGHTLINE_TEMP}/sightline-install"
+        mkdir -p "$dir/bin"
+
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$dir/$asset" "$base/$asset"
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$dir/checksums.txt" "$base/checksums.txt"
+
+        # Verify the download against the release checksums before it is unpacked or run.
+        (cd "$dir" && grep -F " $asset" checksums.txt | shasum -a 256 -c -)
+        tar -xzf "$dir/$asset" -C "$dir/bin" sightline
+        echo "$dir/bin" >> "$GITHUB_PATH"
+
+    - name: Review
+      shell: bash
+      env:
+        SIGHTLINE_PLAN: ${{ inputs.plan }}
+        SIGHTLINE_RULES: ${{ inputs.rules }}
+        SIGHTLINE_SCP: ${{ inputs.scp }}
+        SIGHTLINE_TEMPLATE: ${{ inputs.template }}
+        SIGHTLINE_ACCOUNT_ID: ${{ inputs.account-id }}
+        SIGHTLINE_REGION: ${{ inputs.region }}
+      run: |
+        set -uo pipefail
+
+        args=(review "$SIGHTLINE_PLAN" --rules "$SIGHTLINE_RULES")
+        [ -n "$SIGHTLINE_SCP" ] && args+=(--scp "$SIGHTLINE_SCP")
+        [ -n "$SIGHTLINE_TEMPLATE" ] && args+=(--template "$SIGHTLINE_TEMPLATE")
+        [ -n "$SIGHTLINE_ACCOUNT_ID" ] && args+=(--account-id "$SIGHTLINE_ACCOUNT_ID")
+        [ -n "$SIGHTLINE_REGION" ] && args+=(--region "$SIGHTLINE_REGION")
+
+        status=0
+        sightline "${args[@]}" || status=$?
+
+        # Exit 1 and exit 2 both fail the check; the message says which it was.
+        case "$status" in
+          0) ;;
+          1) echo "::error::Sightline review failed: one or more rules failed. See the FAIL lines above." ;;
+          2) echo "::error::Sightline review could not run: the plan, the SCP file, or the rule file is missing, unreadable, or invalid." ;;
+          *) echo "::error::Sightline exited with unexpected status $status." ;;
+        esac
+        exit "$status"
