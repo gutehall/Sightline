@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gutehall/Sightline/internal/graph"
@@ -105,10 +106,11 @@ func cfnChange(actions map[string]string, logical string) (change string, ok boo
 }
 
 type cfnCtx struct {
-	opts   CFNOptions
-	refs   map[string]string // logical id -> key other nodes use to refer to it
-	types  map[string]string // logical id -> CloudFormation type
-	params map[string]any
+	opts        CFNOptions
+	refs        map[string]string // logical id -> key other nodes use to refer to it
+	types       map[string]string // logical id -> CloudFormation type
+	params      map[string]any
+	secretNames map[string]string // logical id -> secret name
 }
 
 // parseCloudFormation builds the graph. prefix is put in front of every address and of every
@@ -129,7 +131,7 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 	}
 	sort.Strings(logicals)
 
-	c := &cfnCtx{opts: opts, refs: map[string]string{}, types: map[string]string{}, params: map[string]any{}}
+	c := &cfnCtx{opts: opts, refs: map[string]string{}, types: map[string]string{}, params: map[string]any{}, secretNames: map[string]string{}}
 	for name, p := range tpl.Parameters {
 		c.params[name] = p.Default
 	}
@@ -150,6 +152,15 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 			if n, ok := r.Properties["ManagedPolicyName"].(string); ok && n != "" {
 				c.refs[id] = n
 			}
+		case "AWS::SecretsManager::Secret":
+			c.secretNames[id] = prefix + id
+			if n, ok := r.Properties["Name"].(string); ok && n != "" {
+				c.secretNames[id] = n
+			}
+		case "AWS::DynamoDB::Table":
+			if n, ok := r.Properties["TableName"].(string); ok && n != "" {
+				c.refs[id] = n // Ref to a table is its name
+			}
 		}
 	}
 
@@ -157,7 +168,8 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 	rep := &Report{}
 	subnetRT := map[string]string{} // subnet ref -> route table ref, from associations
 	tgwAssoc := map[string]string{} // attachment ref -> Transit Gateway route table ref
-	igwVPC := map[string]string{}   // igw ref -> vpc, from gateway attachments
+	folds := newV2Folds()
+	igwVPC := map[string]string{} // igw ref -> vpc, from gateway attachments
 
 	for _, id := range logicals {
 		r := res[id]
@@ -181,6 +193,35 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 		switch r.Type {
 		case "AWS::EC2::SubnetRouteTableAssociation":
 			subnetRT[a.str("SubnetId")] = a.str("RouteTableId")
+			continue
+		case "AWS::KMS::Alias":
+			folds.addAlias(a.str("TargetKeyId"), a.str("AliasName"))
+			// A Ref to the key is its id, and GetAtt Arn its ARN: fold under both.
+			folds.addAlias(c.keyARN(c.keyOf(a.str("TargetKeyId"))), a.str("AliasName"))
+			continue
+		case "AWS::SecretsManager::ResourcePolicy":
+			if pol, err := docOf(a["ResourcePolicy"]); err == nil && pol != nil {
+				folds.secretPolicy[a.str("SecretId")] = pol
+			}
+			continue
+		case "AWS::EC2::SubnetNetworkAclAssociation":
+			if id, sub := a.str("NetworkAclId"), a.str("SubnetId"); id != "" && sub != "" {
+				folds.aclSubnets[id] = append(folds.aclSubnets[id], sub)
+			}
+			continue
+		case "AWS::EC2::NetworkAclEntry":
+			if id := a.str("NetworkAclId"); id != "" {
+				dir := "ingress"
+				if a.str("Egress") == "true" || a["Egress"] == true {
+					dir = "egress"
+				}
+				e := graph.ACLEntry{RuleNumber: intOf(a["RuleNumber"]), Direction: dir, Action: a.str("RuleAction"), Protocol: aclProtocol(a["Protocol"]),
+					CIDRBlock: a.str("CidrBlock"), IPv6CIDR: a.str("Ipv6CidrBlock")}
+				if pr, ok := a["PortRange"].(map[string]any); ok {
+					e.FromPort, e.ToPort = intOf(pr["From"]), intOf(pr["To"])
+				}
+				folds.aclEntries[id] = append(folds.aclEntries[id], finishEntry(e))
+			}
 			continue
 		case "AWS::EC2::TransitGatewayRouteTableAssociation":
 			tgwAssoc[a.str("TransitGatewayAttachmentId")] = a.str("TransitGatewayRouteTableId")
@@ -230,6 +271,7 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 			}
 		}
 	}
+	folds.apply(g)
 	synthesizeEndpointRoutes(g)
 	return g, rep, nil
 }
@@ -383,6 +425,31 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 		n.RouteTable, n.Destination, n.Attachment = a.str("TransitGatewayRouteTableId"), a.str("DestinationCidrBlock"), a.str("TransitGatewayAttachmentId")
 		n.Blackhole = a.str("Blackhole") == "true" || a["Blackhole"] == true
 		return []graph.Resource{n}, true, nil
+	case "AWS::KMS::Key":
+		n := base(graph.TypeKMSKey)
+		n.ID, n.Name, n.ARN = key, key, c.keyARN(key)
+		n.Region, n.AccountID = c.opts.Region, c.opts.AccountID
+		n.Policy, err = docOf(a["KeyPolicy"])
+		return []graph.Resource{n}, true, err
+	case "AWS::SecretsManager::Secret":
+		n := base(graph.TypeSecret)
+		n.Name = firstNonEmpty(a.str("Name"), key)
+		n.ARN = c.secretARN(n.Name)
+		n.Region, n.AccountID = c.opts.Region, c.opts.AccountID
+		return []graph.Resource{n}, true, nil
+	case "AWS::DynamoDB::Table":
+		n := base(graph.TypeDynamoDBTable)
+		n.Name = firstNonEmpty(a.str("TableName"), key)
+		n.ARN = c.tableARN(n.Name)
+		n.Region, n.AccountID = c.opts.Region, c.opts.AccountID
+		if rp, ok := a["ResourcePolicy"].(map[string]any); ok {
+			n.Policy, err = docOf(rp["PolicyDocument"])
+		}
+		return []graph.Resource{n}, true, err
+	case "AWS::EC2::NetworkAcl":
+		n := base(graph.TypeNetworkACL)
+		n.ID, n.VPCID = key, a.str("VpcId")
+		return []graph.Resource{n}, true, nil
 	case "AWS::EC2::NatGateway":
 		n := base(graph.TypeNATGateway)
 		n.ID, n.Subnet = key, a.str("SubnetId")
@@ -415,6 +482,24 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 	}
 	return nil, false, nil
 }
+
+// The ARNs of resources whose physical id CloudFormation generates cannot be known from a template.
+// They are built the same way everywhere (key id = the node's key, a secret's random suffix =
+// RANDOM) so a Ref or GetAtt and the node agree, and a policy that names them by pattern still matches.
+func (c *cfnCtx) keyARN(key string) string {
+	return "arn:aws:kms:" + c.region() + ":" + c.account() + ":key/" + key
+}
+
+func (c *cfnCtx) secretARN(name string) string {
+	return "arn:aws:secretsmanager:" + c.region() + ":" + c.account() + ":secret:" + name + "-RANDOM"
+}
+
+func (c *cfnCtx) tableARN(name string) string {
+	return "arn:aws:dynamodb:" + c.region() + ":" + c.account() + ":table/" + name
+}
+
+// keyOf maps a Ref to a key (its id) or an ARN back to the key reference.
+func (c *cfnCtx) keyOf(ref string) string { return ref }
 
 func (c *cfnCtx) isType(ref, cfnType string) bool {
 	for id, k := range c.refs {
@@ -557,8 +642,11 @@ func (c *cfnCtx) ref(name string) string {
 		return "aws"
 	}
 	if k, ok := c.refs[name]; ok {
-		if c.types[name] == "AWS::IAM::ManagedPolicy" {
+		switch c.types[name] {
+		case "AWS::IAM::ManagedPolicy":
 			return "arn:aws:iam::" + c.account() + ":policy/" + k // Ref returns the ARN
+		case "AWS::SecretsManager::Secret":
+			return c.secretARN(c.secretNames[name]) // Ref returns the ARN
 		}
 		return k
 	}
@@ -582,6 +670,12 @@ func (c *cfnCtx) getAtt(res, attr string) string {
 		return "arn:aws:iam::" + c.account() + ":policy/" + k
 	case attr == "GroupId" && c.types[res] == "AWS::EC2::SecurityGroup":
 		return k
+	case attr == "Arn" && c.types[res] == "AWS::KMS::Key":
+		return c.keyARN(k)
+	case attr == "Arn" && c.types[res] == "AWS::DynamoDB::Table":
+		return c.tableARN(k)
+	case attr == "Arn" && c.types[res] == "AWS::SecretsManager::Secret":
+		return c.secretARN(c.secretNames[res])
 	}
 	return "${" + res + "." + attr + "}"
 }
@@ -635,4 +729,15 @@ func synthesizeEndpointRoutes(g *graph.Graph) {
 		}
 	}
 	g.Resources = append(g.Resources, add...)
+}
+
+// aclProtocol reads a network ACL entry protocol, which a template gives as a number or a string.
+func aclProtocol(v any) string {
+	switch x := v.(type) {
+	case float64:
+		return strconv.Itoa(int(x))
+	case string:
+		return x
+	}
+	return ""
 }

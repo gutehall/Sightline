@@ -55,6 +55,7 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 	rep := &Report{}
 	assoc := map[string]string{}    // subnet id -> route table id
 	tgwAssoc := map[string]string{} // Transit Gateway attachment id -> Transit Gateway route table id
+	folds := newV2Folds()
 
 	g := &graph.Graph{
 		Version:   graph.Version,
@@ -70,6 +71,59 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 			scrub(rc.Change.After, rc.Address, "after", rep)
 		}
 		switch rc.Type {
+		case "aws_kms_alias":
+			a := attrs(rc.Change.After)
+			folds.addAlias(a.str("target_key_id"), a.str("name"))
+			continue
+		case "aws_kms_key_policy":
+			a := attrs(rc.Change.After)
+			pol, err := a.policy("policy")
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+			}
+			if k := a.str("key_id"); k != "" && pol != nil {
+				folds.keyPolicy[k] = pol
+			}
+			continue
+		case "aws_secretsmanager_secret_policy":
+			a := attrs(rc.Change.After)
+			pol, err := a.policy("policy")
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+			}
+			if k := a.str("secret_arn"); k != "" && pol != nil {
+				folds.secretPolicy[k] = pol
+			}
+			continue
+		case "aws_dynamodb_resource_policy":
+			a := attrs(rc.Change.After)
+			pol, err := a.policy("policy")
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+			}
+			if k := a.str("resource_arn"); k != "" && pol != nil {
+				folds.tablePolicy[k] = pol
+			}
+			continue
+		case "aws_network_acl_association":
+			a := attrs(rc.Change.After)
+			if id, sub := a.str("network_acl_id"), a.str("subnet_id"); id != "" && sub != "" {
+				folds.aclSubnets[id] = append(folds.aclSubnets[id], sub)
+			}
+			continue
+		case "aws_network_acl_rule":
+			a := attrs(rc.Change.After)
+			if id := a.str("network_acl_id"); id != "" {
+				dir := "ingress"
+				if eg, _ := a["egress"].(bool); eg {
+					dir = "egress"
+				}
+				folds.aclEntries[id] = append(folds.aclEntries[id], finishEntry(graph.ACLEntry{
+					RuleNumber: intOf(a["rule_number"]), Direction: dir, Action: a.str("rule_action"), Protocol: a.str("protocol"),
+					CIDRBlock: a.str("cidr_block"), IPv6CIDR: a.str("ipv6_cidr_block"), FromPort: intOf(a["from_port"]), ToPort: intOf(a["to_port"]),
+				}))
+			}
+			continue
 		case "aws_ec2_transit_gateway_route_table_association":
 			// Folded into the attachment's route_table; not a node and not skipped.
 			a := attrs(rc.Change.After)
@@ -124,6 +178,7 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 			}
 		}
 	}
+	folds.apply(g)
 	synthesizeEndpointRoutes(g)
 	return g, rep, nil
 }
@@ -252,6 +307,36 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		base.Type, base.RouteTable = graph.TypeTransitGatewayRoute, a.str("transit_gateway_route_table_id")
 		base.Destination, base.Attachment = a.str("destination_cidr_block"), a.str("transit_gateway_attachment_id")
 		base.Blackhole, _ = a["blackhole"].(bool)
+	case "aws_kms_key":
+		base.Type, base.ID, base.ARN = graph.TypeKMSKey, a.str("key_id"), a.str("arn")
+		base.Name = base.ID
+		base.Region, base.AccountID = regionAndAccount(base.ARN)
+		if base.Policy, err = a.policy("policy"); err != nil {
+			return nil, true, err
+		}
+	case "aws_secretsmanager_secret":
+		base.Type, base.Name, base.ARN = graph.TypeSecret, a.str("name"), a.str("arn")
+		base.Region, base.AccountID = regionAndAccount(base.ARN)
+		if base.Policy, err = a.policy("policy"); err != nil {
+			return nil, true, err
+		}
+	case "aws_dynamodb_table":
+		base.Type, base.Name, base.ARN = graph.TypeDynamoDBTable, a.str("name"), a.str("arn")
+		base.Region, base.AccountID = regionAndAccount(base.ARN)
+	case "aws_network_acl":
+		base.Type, base.ID, base.VPCID, base.Subnets = graph.TypeNetworkACL, a.str("id"), a.str("vpc_id"), a.strs("subnet_ids")
+		for _, dir := range []string{"ingress", "egress"} {
+			if _, stated := a[dir]; stated {
+				base.StatedDirections = append(base.StatedDirections, dir)
+			}
+			for _, item := range a.list(dir) {
+				e := attrs(item)
+				base.Entries = append(base.Entries, finishEntry(graph.ACLEntry{
+					RuleNumber: intOf(e["rule_no"]), Direction: dir, Action: e.str("action"), Protocol: e.str("protocol"),
+					CIDRBlock: e.str("cidr_block"), IPv6CIDR: e.str("ipv6_cidr_block"), FromPort: intOf(e["from_port"]), ToPort: intOf(e["to_port"]),
+				}))
+			}
+		}
 	case "aws_nat_gateway":
 		base.Type, base.ID, base.Subnet = graph.TypeNATGateway, a.str("id"), a.str("subnet_id")
 	case "aws_internet_gateway":

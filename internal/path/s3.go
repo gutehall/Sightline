@@ -339,6 +339,13 @@ func hasUnknown(evidence []string) bool {
 // the loader names them in the skipped list.
 func networkACLs(g *graph.Graph) []string {
 	var out []string
+	// A modeled network ACL is not judged yet, so it keeps the v1 rule: every path that could cross
+	// it is unknown.
+	for _, r := range g.Resources {
+		if r.Type == graph.TypeNetworkACL && r.Change != "delete" {
+			out = append(out, r.Address)
+		}
+	}
 	for _, s := range g.Skipped {
 		t := strings.ToLower(s.Type)
 		if strings.Contains(t, "network_acl") || strings.Contains(t, "networkacl") {

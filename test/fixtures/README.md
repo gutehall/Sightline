@@ -69,3 +69,5 @@ Golden verdicts are `test/golden/path-*.verdict.json`.
 | `rules/architect-v2.json` | The v1 rules plus `kms:Decrypt`, `secretsmanager:GetSecretValue`, and `dynamodb:GetItem` rules |
 
 Every key, secret, and table carries the AWS documentation example access key as a tag so the loader has secret-shaped values to drop. It is not a real credential. The files were generated once and are checked in; nothing is generated or fetched at test time.
+
+Golden graphs for these are `test/golden/v2-*.graph.json` (Terraform), `v2-cfn-*` (change set plus template, loaded with account `111111111111` and region `eu-north-1`), and `v2-cdk-*`. The loader tests check that the three inputs give the same graph facts for each shape.

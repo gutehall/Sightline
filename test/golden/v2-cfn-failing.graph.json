@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "cloudformation"
+  },
+  "resources": [
+    {
+      "address": "AppRole",
+      "change": "create",
+      "type": "iam_role",
+      "name": "app",
+      "arn": "arn:aws:iam::111111111111:role/app",
+      "account_id": "111111111111",
+      "assume_role_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRole",
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "AppRole/Policies[0]",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-read",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "ReadData"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role": "app"
+    },
+    {
+      "address": "AppRole/Policies[1]",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-data",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "kms:Decrypt",
+            "Effect": "Allow",
+            "Resource": "arn:aws:kms:eu-north-1:111111111111:key/DataKey",
+            "Sid": "UseKey"
+          },
+          {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-RANDOM*",
+            "Sid": "ReadSecret"
+          },
+          {
+            "Action": "dynamodb:GetItem",
+            "Effect": "Allow",
+            "Resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+            "Sid": "ReadOrders"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role": "app"
+    },
+    {
+      "address": "DataBucket",
+      "change": "create",
+      "type": "s3_bucket",
+      "name": "sightline-data",
+      "arn": "arn:aws:s3:::sightline-data",
+      "region": "eu-north-1",
+      "account_id": "111111111111"
+    },
+    {
+      "address": "DataBucketPolicy",
+      "change": "create",
+      "type": "s3_bucket_policy",
+      "bucket": "sightline-data",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::222222222222:root"
+            },
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "Access"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "DataKey",
+      "change": "create",
+      "type": "kms_key",
+      "name": "alias/app-data",
+      "arn": "arn:aws:kms:eu-north-1:111111111111:key/DataKey",
+      "id": "DataKey",
+      "region": "eu-north-1",
+      "account_id": "111111111111",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "kms:*",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:root"
+            },
+            "Resource": "*",
+            "Sid": "EnableIAM"
+          },
+          {
+            "Action": "kms:Decrypt",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::222222222222:root"
+            },
+            "Resource": "*",
+            "Sid": "AllowOtherAccountDecrypt"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "DbSecret",
+      "change": "create",
+      "type": "secret",
+      "name": "app/db",
+      "arn": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-RANDOM",
+      "region": "eu-north-1",
+      "account_id": "111111111111",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Principal": "*",
+            "Resource": "*",
+            "Sid": "AnyoneReads"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "Igw",
+      "change": "create",
+      "type": "internet_gateway",
+      "id": "Igw",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "InternetRoute",
+      "change": "create",
+      "type": "route",
+      "route_table": "PrivateRouteTable",
+      "destination": "0.0.0.0/0",
+      "target_kind": "internet_gateway",
+      "target": "Igw"
+    },
+    {
+      "address": "OrdersTable",
+      "change": "create",
+      "type": "dynamodb_table",
+      "name": "orders",
+      "arn": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "region": "eu-north-1",
+      "account_id": "111111111111",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "dynamodb:GetItem",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::222222222222:root"
+            },
+            "Resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+            "Sid": "OtherAccountReads"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "PrivateAcl",
+      "change": "create",
+      "type": "network_acl",
+      "id": "PrivateAcl",
+      "vpc_id": "vpc-0aaa",
+      "subnets": [
+        "PrivateSubnet"
+      ],
+      "entries": [
+        {
+          "rule_number": 100,
+          "direction": "egress",
+          "action": "allow",
+          "protocol": "tcp",
+          "cidr_block": "0.0.0.0/0",
+          "from_port": 443,
+          "to_port": 443
+        },
+        {
+          "rule_number": 100,
+          "direction": "ingress",
+          "action": "allow",
+          "protocol": "tcp",
+          "cidr_block": "0.0.0.0/0",
+          "from_port": 1024,
+          "to_port": 65535
+        }
+      ],
+      "stated_directions": [
+        "egress",
+        "ingress"
+      ]
+    },
+    {
+      "address": "PrivateRouteTable",
+      "change": "create",
+      "type": "route_table",
+      "id": "PrivateRouteTable",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "PrivateSubnet",
+      "change": "create",
+      "type": "subnet",
+      "id": "PrivateSubnet",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "PrivateRouteTable"
+    }
+  ]
+}

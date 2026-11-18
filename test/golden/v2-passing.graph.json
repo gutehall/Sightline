@@ -1,0 +1,236 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "terraform"
+  },
+  "resources": [
+    {
+      "address": "aws_s3_bucket.data",
+      "change": "create",
+      "type": "s3_bucket",
+      "name": "sightline-data",
+      "arn": "arn:aws:s3:::sightline-data",
+      "region": "eu-north-1"
+    },
+    {
+      "address": "aws_s3_bucket_policy.data",
+      "change": "create",
+      "type": "s3_bucket_policy",
+      "bucket": "sightline-data",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllowApp",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:role/app"
+            },
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::sightline-data/*"
+          }
+        ]
+      }
+    },
+    {
+      "address": "aws_iam_role.app",
+      "change": "create",
+      "type": "iam_role",
+      "name": "app",
+      "arn": "arn:aws:iam::111111111111:role/app",
+      "assume_role_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.app_read",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-read",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadData",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::sightline-data/*"
+          }
+        ]
+      },
+      "role": "app"
+    },
+    {
+      "address": "aws_subnet.private",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-private",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-private"
+    },
+    {
+      "address": "aws_route_table.private",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-private",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "aws_vpc_endpoint.s3",
+      "change": "create",
+      "type": "vpc_gateway_endpoint",
+      "id": "vpce-s3",
+      "vpc_id": "vpc-0aaa",
+      "service": "com.amazonaws.eu-north-1.s3",
+      "route_tables": [
+        "rtb-private"
+      ]
+    },
+    {
+      "address": "aws_route.s3",
+      "change": "create",
+      "type": "route",
+      "route_table": "rtb-private",
+      "destination": "pl-s3-eu-north-1",
+      "target_kind": "vpc_gateway_endpoint",
+      "target": "vpce-s3"
+    },
+    {
+      "address": "aws_kms_key.data",
+      "change": "create",
+      "type": "kms_key",
+      "name": "alias/app-data",
+      "arn": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "id": "1234abcd-12ab-34cd-56ef-1234567890ab",
+      "region": "eu-north-1",
+      "account_id": "111111111111",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "EnableIAM",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:root"
+            },
+            "Action": "kms:*",
+            "Resource": "*"
+          }
+        ]
+      }
+    },
+    {
+      "address": "aws_secretsmanager_secret.db",
+      "change": "create",
+      "type": "secret",
+      "name": "app/db",
+      "arn": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-AbCdEf",
+      "region": "eu-north-1",
+      "account_id": "111111111111"
+    },
+    {
+      "address": "aws_dynamodb_table.orders",
+      "change": "create",
+      "type": "dynamodb_table",
+      "name": "orders",
+      "arn": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "region": "eu-north-1",
+      "account_id": "111111111111",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AppReads",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:role/app"
+            },
+            "Action": "dynamodb:GetItem",
+            "Resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders"
+          }
+        ]
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.app_data",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-data",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "UseKey",
+            "Effect": "Allow",
+            "Action": "kms:Decrypt",
+            "Resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+          },
+          {
+            "Sid": "ReadSecret",
+            "Effect": "Allow",
+            "Action": "secretsmanager:GetSecretValue",
+            "Resource": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-*"
+          },
+          {
+            "Sid": "ReadOrders",
+            "Effect": "Allow",
+            "Action": "dynamodb:GetItem",
+            "Resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders"
+          }
+        ]
+      },
+      "role": "app"
+    },
+    {
+      "address": "aws_network_acl.private",
+      "change": "create",
+      "type": "network_acl",
+      "id": "acl-private",
+      "vpc_id": "vpc-0aaa",
+      "subnets": [
+        "subnet-private"
+      ],
+      "entries": [
+        {
+          "rule_number": 100,
+          "direction": "egress",
+          "action": "allow",
+          "protocol": "tcp",
+          "cidr_block": "0.0.0.0/0",
+          "from_port": 443,
+          "to_port": 443
+        },
+        {
+          "rule_number": 100,
+          "direction": "ingress",
+          "action": "allow",
+          "protocol": "tcp",
+          "cidr_block": "0.0.0.0/0",
+          "from_port": 1024,
+          "to_port": 65535
+        }
+      ],
+      "stated_directions": [
+        "egress",
+        "ingress"
+      ]
+    }
+  ],
+  "skipped": [
+    {
+      "address": "aws_cloudwatch_log_group.app",
+      "type": "aws_cloudwatch_log_group"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "terraform"
+  },
+  "resources": [
+    {
+      "address": "aws_subnet.private",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-private",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-private"
+    },
+    {
+      "address": "aws_route_table.private",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-private",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "aws_vpc_endpoint.s3",
+      "change": "create",
+      "type": "vpc_gateway_endpoint",
+      "id": "vpce-s3",
+      "vpc_id": "vpc-0aaa",
+      "service": "com.amazonaws.eu-north-1.s3",
+      "route_tables": [
+        "rtb-private"
+      ]
+    },
+    {
+      "address": "aws_route.s3",
+      "change": "create",
+      "type": "route",
+      "route_table": "rtb-private",
+      "destination": "pl-s3-eu-north-1",
+      "target_kind": "vpc_gateway_endpoint",
+      "target": "vpce-s3"
+    },
+    {
+      "address": "aws_network_acl.private",
+      "change": "create",
+      "type": "network_acl",
+      "id": "acl-private",
+      "vpc_id": "vpc-0aaa",
+      "subnets": [
+        "subnet-private"
+      ],
+      "entries": [
+        {
+          "rule_number": 100,
+          "direction": "egress",
+          "action": "allow",
+          "protocol": "tcp",
+          "cidr_block": "0.0.0.0/0",
+          "from_port": 443,
+          "to_port": 443
+        },
+        {
+          "rule_number": 100,
+          "direction": "ingress",
+          "action": "allow",
+          "protocol": "tcp",
+          "cidr_block": "0.0.0.0/0",
+          "from_port": 1024,
+          "to_port": 65535
+        }
+      ],
+      "stated_directions": [
+        "egress",
+        "ingress"
+      ]
+    }
+  ]
+}
