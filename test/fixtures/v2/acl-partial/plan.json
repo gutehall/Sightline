@@ -1,0 +1,108 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "resource_changes": [
+    {
+      "address": "aws_subnet.private",
+      "mode": "managed",
+      "type": "aws_subnet",
+      "name": "private",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "subnet-private",
+          "vpc_id": "vpc-0aaa",
+          "cidr_block": "10.0.1.0/24",
+          "availability_zone": "eu-north-1a",
+          "route_table_id": "rtb-private"
+        }
+      }
+    },
+    {
+      "address": "aws_route_table.private",
+      "mode": "managed",
+      "type": "aws_route_table",
+      "name": "private",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "rtb-private",
+          "vpc_id": "vpc-0aaa"
+        }
+      }
+    },
+    {
+      "address": "aws_vpc_endpoint.s3",
+      "mode": "managed",
+      "type": "aws_vpc_endpoint",
+      "name": "s3",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "vpce-s3",
+          "vpc_id": "vpc-0aaa",
+          "vpc_endpoint_type": "Gateway",
+          "service_name": "com.amazonaws.eu-north-1.s3",
+          "route_table_ids": [
+            "rtb-private"
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_route.s3",
+      "mode": "managed",
+      "type": "aws_route",
+      "name": "s3",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "route_table_id": "rtb-private",
+          "destination_prefix_list_id": "pl-s3-eu-north-1",
+          "vpc_endpoint_id": "vpce-s3"
+        }
+      }
+    },
+    {
+      "address": "aws_network_acl.private",
+      "mode": "managed",
+      "type": "aws_network_acl",
+      "name": "private",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "acl-private",
+          "vpc_id": "vpc-0aaa",
+          "subnet_ids": [
+            "subnet-private"
+          ],
+          "egress": [
+            {
+              "rule_no": 100,
+              "action": "allow",
+              "protocol": "tcp",
+              "cidr_block": "0.0.0.0/0",
+              "from_port": 443,
+              "to_port": 443
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

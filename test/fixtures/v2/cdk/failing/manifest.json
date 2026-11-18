@@ -1,0 +1,19 @@
+{
+  "version": "36.0.0",
+  "artifacts": {
+    "SightlineV2Stack": {
+      "type": "aws:cloudformation:stack",
+      "environment": "aws://111111111111/eu-north-1",
+      "properties": {
+        "templateFile": "SightlineV2Stack.template.json",
+        "validateOnSynth": false
+      }
+    },
+    "Tree": {
+      "type": "cdk:tree",
+      "properties": {
+        "file": "tree.json"
+      }
+    }
+  }
+}

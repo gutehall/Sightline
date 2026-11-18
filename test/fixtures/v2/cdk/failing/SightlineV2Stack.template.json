@@ -1,0 +1,356 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Resources": {
+    "DataBucket4A068B71": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketName": "sightline-data"
+      }
+    },
+    "DataBucketPolicy7EF08F24": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "DataBucket4A068B71"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "Access",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::222222222222:root"
+              },
+              "Action": "s3:GetObject",
+              "Resource": {
+                "Fn::Sub": "${DataBucket4A068B71.Arn}/*"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AppRole2F5F8178": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "app",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "app-read",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadData",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        {
+                          "Fn::GetAtt": [
+                            "DataBucket4A068B71",
+                            "Arn"
+                          ]
+                        },
+                        "/*"
+                      ]
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "app-data",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "UseKey",
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "DataKeyD8383B9D",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Sid": "ReadSecret",
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Fn::Sub": "${DbSecret92096BF2}*"
+                  }
+                },
+                {
+                  "Sid": "ReadOrders",
+                  "Effect": "Allow",
+                  "Action": "dynamodb:GetItem",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "OrdersTableFA64B230",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "PrivateSubnet131CDAFA": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": "vpc-0aaa",
+        "CidrBlock": "10.0.1.0/24",
+        "AvailabilityZone": "eu-north-1a"
+      }
+    },
+    "PrivateRouteTableD1DA1950": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": "vpc-0aaa"
+      }
+    },
+    "PrivateAssociationB9734B89": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "PrivateSubnet131CDAFA"
+        },
+        "RouteTableId": {
+          "Ref": "PrivateRouteTableD1DA1950"
+        }
+      }
+    },
+    "Igw1932C6C2": {
+      "Type": "AWS::EC2::InternetGateway"
+    },
+    "IgwAttachmentCFBA4428": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": "vpc-0aaa",
+        "InternetGatewayId": {
+          "Ref": "Igw1932C6C2"
+        }
+      }
+    },
+    "InternetRouteF5D8B80C": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "PrivateRouteTableD1DA1950"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "Igw1932C6C2"
+        }
+      }
+    },
+    "DataKeyD8383B9D": {
+      "Type": "AWS::KMS::Key",
+      "Properties": {
+        "Description": "app data key",
+        "KeyPolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "EnableIAM",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:root"
+                }
+              },
+              "Action": "kms:*",
+              "Resource": "*"
+            },
+            {
+              "Sid": "AllowOtherAccountDecrypt",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::222222222222:root"
+              },
+              "Action": "kms:Decrypt",
+              "Resource": "*"
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "Owner",
+            "Value": "AKIAIOSFODNN7EXAMPLE"
+          }
+        ]
+      }
+    },
+    "DataKeyAliasB2C25852": {
+      "Type": "AWS::KMS::Alias",
+      "Properties": {
+        "AliasName": "alias/app-data",
+        "TargetKeyId": {
+          "Ref": "DataKeyD8383B9D"
+        }
+      }
+    },
+    "DbSecret92096BF2": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "Name": "app/db",
+        "Tags": [
+          {
+            "Key": "Owner",
+            "Value": "AKIAIOSFODNN7EXAMPLE"
+          }
+        ]
+      }
+    },
+    "OrdersTableFA64B230": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "TableName": "orders",
+        "BillingMode": "PAY_PER_REQUEST",
+        "Tags": [
+          {
+            "Key": "Owner",
+            "Value": "AKIAIOSFODNN7EXAMPLE"
+          }
+        ],
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "id",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "id",
+            "KeyType": "HASH"
+          }
+        ],
+        "ResourcePolicy": {
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "OtherAccountReads",
+                "Effect": "Allow",
+                "Principal": {
+                  "AWS": "arn:aws:iam::222222222222:root"
+                },
+                "Action": "dynamodb:GetItem",
+                "Resource": {
+                  "Fn::GetAtt": [
+                    "OrdersTableFA64B230",
+                    "Arn"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "DbSecretPolicyDE33F079": {
+      "Type": "AWS::SecretsManager::ResourcePolicy",
+      "Properties": {
+        "SecretId": {
+          "Ref": "DbSecret92096BF2"
+        },
+        "ResourcePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AnyoneReads",
+              "Effect": "Allow",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "PrivateAclD460B300": {
+      "Type": "AWS::EC2::NetworkAcl",
+      "Properties": {
+        "VpcId": "vpc-0aaa"
+      }
+    },
+    "PrivateAclAssociationF136BF5C": {
+      "Type": "AWS::EC2::SubnetNetworkAclAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "PrivateSubnet131CDAFA"
+        },
+        "NetworkAclId": {
+          "Ref": "PrivateAclD460B300"
+        }
+      }
+    },
+    "AclEgress44396FAB67C": {
+      "Type": "AWS::EC2::NetworkAclEntry",
+      "Properties": {
+        "NetworkAclId": {
+          "Ref": "PrivateAclD460B300"
+        },
+        "RuleNumber": 100,
+        "Protocol": 6,
+        "RuleAction": "allow",
+        "Egress": true,
+        "CidrBlock": "0.0.0.0/0",
+        "PortRange": {
+          "From": 443,
+          "To": 443
+        }
+      }
+    },
+    "AclIngressEphemeralDEC356A6": {
+      "Type": "AWS::EC2::NetworkAclEntry",
+      "Properties": {
+        "NetworkAclId": {
+          "Ref": "PrivateAclD460B300"
+        },
+        "RuleNumber": 100,
+        "Protocol": 6,
+        "RuleAction": "allow",
+        "Egress": false,
+        "CidrBlock": "0.0.0.0/0",
+        "PortRange": {
+          "From": 1024,
+          "To": 65535
+        }
+      }
+    },
+    "CDKMetadata": {
+      "Type": "AWS::CDK::Metadata",
+      "Properties": {
+        "Analytics": "v2:deflate64:H4sIAAAAAAAA"
+      }
+    }
+  },
+  "Parameters": {
+    "BootstrapVersion": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/cdk-bootstrap/hnb659fds/version"
+    }
+  }
+}
