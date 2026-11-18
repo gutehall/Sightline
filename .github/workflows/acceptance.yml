@@ -1,0 +1,91 @@
+name: Acceptance
+
+# The v1 gate, run against the published action and a released binary: the passing fixture passes
+# the check, the failing fixture fails it, and a broken file fails it too. It runs after a
+# release is published, or by hand for any released version.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The released version to test, for example v0.1.0
+        required: true
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  passing-fixture-passes:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: ./
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          plan: test/fixtures/passing/plan.json
+          rules: test/fixtures/rules/architect.yaml
+
+  failing-fixture-fails:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          plan: test/fixtures/failing/plan.json
+          rules: test/fixtures/rules/architect.yaml
+      - name: The check must have failed
+        env:
+          OUTCOME: ${{ steps.review.outcome }}
+        run: test "$OUTCOME" = failure
+
+  failing-cdk-synth-fails:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          plan: test/fixtures/cdk/failing
+          rules: test/fixtures/rules/architect.yaml
+      - name: The check must have failed
+        env:
+          OUTCOME: ${{ steps.review.outcome }}
+        run: test "$OUTCOME" = failure
+
+  broken-plan-fails:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: A plan that is not JSON
+        run: echo "this is not a plan" > "$RUNNER_TEMP/broken.json"
+      - id: review
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          plan: ${{ runner.temp }}/broken.json
+          rules: test/fixtures/rules/architect.yaml
+      - name: The check must have failed
+        env:
+          OUTCOME: ${{ steps.review.outcome }}
+        run: test "$OUTCOME" = failure
