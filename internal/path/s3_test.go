@@ -304,7 +304,7 @@ func TestGoldenVerdicts(t *testing.T) {
 	}
 }
 
-// --- DM3-892: an unmodeled hop is unknown, never reachable ---
+// --- an unmodeled hop is unknown, never reachable ---
 
 func hasEvidence(f verdict.Finding, sub string) bool {
 	for _, e := range f.Evidence {

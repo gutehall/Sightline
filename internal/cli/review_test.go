@@ -20,8 +20,17 @@ const (
 
 func fx(parts ...string) string { return filepath.Join(append([]string{fixtures}, parts...)...) }
 
+// review runs the command. Unless the test passes its own --rules, an empty rule list is added,
+// because a rule file is required.
 func review(t *testing.T, args ...string) (int, verdict.Verdict, string, string) {
 	t.Helper()
+	hasRules := false
+	for _, a := range args {
+		hasRules = hasRules || a == "--rules"
+	}
+	if !hasRules {
+		args = append(append([]string{}, args...), "--rules", fx("rules", "empty.json"))
+	}
 	code, out, errout := run(append([]string{"review"}, args...)...)
 	var v verdict.Verdict
 	if out != "" {
@@ -152,7 +161,8 @@ func TestNothingIsWrittenAndTheRawPlanIsNotInTheVerdict(t *testing.T) {
 	defer os.Chdir(old)
 	plan, _ := filepath.Abs(filepath.Join(old, fx("passing", "plan.json")))
 
-	code, _, out, errout := review(t, plan)
+	rules, _ := filepath.Abs(filepath.Join(old, fx("rules", "empty.json")))
+	code, _, out, errout := review(t, plan, "--rules", rules)
 	if code != ExitOK {
 		t.Fatalf("exit %d: %s", code, errout)
 	}
@@ -233,15 +243,19 @@ func TestReviewHelpExitsZero(t *testing.T) {
 }
 
 func TestGoldenReviewVerdicts(t *testing.T) {
-	for name, args := range map[string][]string{
-		"review-passing":       {fx("passing", "plan.json"), "--scp", fx("passing", "scp.json")},
-		"review-rules-failing": {fx("failing", "plan.json"), "--rules", fx("rules", "architect.yaml")},
-		"review-failing":       {fx("failing", "plan.json")},
+	type goldenCase struct {
+		args []string
+		code int
+	}
+	for name, c := range map[string]goldenCase{
+		"review-passing":       {[]string{fx("passing", "plan.json"), "--scp", fx("passing", "scp.json")}, ExitOK},
+		"review-rules-failing": {[]string{fx("failing", "plan.json"), "--rules", fx("rules", "architect.yaml")}, ExitFail},
+		"review-failing":       {[]string{fx("failing", "plan.json")}, ExitOK},
 	} {
 		t.Run(name, func(t *testing.T) {
-			code, _, out, errout := review(t, args...)
-			if code != ExitOK {
-				t.Fatalf("exit %d: %s", code, errout)
+			code, _, out, errout := review(t, c.args...)
+			if code != c.code {
+				t.Fatalf("exit %d, want %d: %s", code, c.code, errout)
 			}
 			path := filepath.Join(golden, name+".verdict.json")
 			if *update {
@@ -317,5 +331,120 @@ func TestEmptyRuleListStillPrintsFindings(t *testing.T) {
 	code, v, _, _ := review(t, fx("passing", "plan.json"), "--rules", rulesFile("empty.json"))
 	if code != ExitOK || len(v.Findings) == 0 || len(ruleResults(v)) != 0 {
 		t.Fatalf("exit %d, %d findings, rules %v", code, len(v.Findings), ruleResults(v))
+	}
+}
+
+// ---- exit codes ----
+
+func TestExitZeroWhenNoRuleFails(t *testing.T) {
+	code, _, _, errout := review(t, fx("passing", "plan.json"), "--rules", rulesFile("architect.yaml"))
+	if code != ExitOK || strings.Contains(errout, "FAIL") {
+		t.Fatalf("exit %d stderr %q", code, errout)
+	}
+}
+
+func TestExitOneWhenARuleFailsAndStdoutNamesTheRuleAndTheFinding(t *testing.T) {
+	code, v, out, errout := review(t, fx("failing", "plan.json"), "--rules", rulesFile("architect.yaml"))
+	if code != ExitFail {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	for _, id := range []string{"no-public-data", "no-cross-account", "app-reads"} {
+		var f verdict.Finding
+		for _, x := range v.Findings {
+			if x.RuleID == id {
+				f = x
+			}
+		}
+		if f.ID == "" {
+			t.Fatalf("no finding for rule %s", id)
+		}
+		if !strings.Contains(out, `"rule_id": "`+id+`"`) || !strings.Contains(out, `"id": "`+f.ID+`"`) {
+			t.Fatalf("stdout does not name rule %s and finding %s", id, f.ID)
+		}
+		if !strings.Contains(errout, "FAIL "+id+": "+f.ID) {
+			t.Fatalf("stderr does not name rule %s and finding %s:\n%s", id, f.ID, errout)
+		}
+	}
+	if strings.Contains(errout, "FAIL eu-only") {
+		t.Fatal("a passing rule was reported as failing")
+	}
+}
+
+func TestExitOneWhenARuleCouldNotBeProved(t *testing.T) {
+	// The bucket gives no region, so the region rule cannot be proved: unknown fails the rule.
+	dir := t.TempDir()
+	raw, _ := os.ReadFile(fx("passing", "plan.json"))
+	var plan map[string]any
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, rc := range plan["resource_changes"].([]any) {
+		after := rc.(map[string]any)["change"].(map[string]any)["after"].(map[string]any)
+		delete(after, "region")
+	}
+	b, _ := json.Marshal(plan)
+	p := filepath.Join(dir, "plan.json")
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, v, _, errout := review(t, p, "--rules", rulesFile("architect.yaml"))
+	if code != ExitFail || ruleResults(v)["eu-only"] != verdict.Unknown || !strings.Contains(errout, "FAIL eu-only") {
+		t.Fatalf("exit %d, eu-only = %q\n%s", code, ruleResults(v)["eu-only"], errout)
+	}
+}
+
+func TestMissingRuleFileExitsTwo(t *testing.T) {
+	// Not passed at all: a review with no rules cannot fail, so it must not quietly pass.
+	code, _, out := func() (int, string, string) { c, o, e := run("review", fx("passing", "plan.json")); return c, e, o }()
+	if code != ExitUsage || out != "" {
+		t.Fatalf("exit %d stdout %q", code, out)
+	}
+	code, _, out2, errout := review(t, fx("passing", "plan.json"), "--rules", filepath.Join(t.TempDir(), "rules.yaml"))
+	if code != ExitUsage || out2 != "" || !strings.Contains(errout, "cannot read") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out2, errout)
+	}
+}
+
+func TestExitTwoForAnUnreadablePlanSCPOrRules(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"plan not json":  {bad},
+		"plan missing":   {filepath.Join(dir, "nope.json")},
+		"scp not json":   {fx("passing", "plan.json"), "--scp", bad},
+		"scp missing":    {fx("passing", "plan.json"), "--scp", filepath.Join(dir, "nope.json")},
+		"rules not yaml": {fx("passing", "plan.json"), "--rules", bad},
+	} {
+		code, _, out, _ := review(t, args...)
+		if code != ExitUsage || out != "" {
+			t.Fatalf("%s: exit %d stdout %q", name, code, out)
+		}
+	}
+}
+
+func TestEmptyRuleListExitsZeroAndStillPrintsFindings(t *testing.T) {
+	code, v, out, _ := review(t, fx("failing", "plan.json"), "--rules", rulesFile("empty.json"))
+	if code != ExitOK || len(v.Findings) == 0 || out == "" {
+		t.Fatalf("exit %d, %d findings", code, len(v.Findings))
+	}
+}
+
+func TestEveryExitCodeMeansOneThing(t *testing.T) {
+	// 0, 1 and 2 are the only codes review returns.
+	cases := [][]string{
+		{fx("passing", "plan.json"), "--rules", rulesFile("architect.yaml")},
+		{fx("failing", "plan.json"), "--rules", rulesFile("architect.yaml")},
+		{"nope.json", "--rules", rulesFile("architect.yaml")},
+		{},
+		{"--help"},
+	}
+	for _, args := range cases {
+		code, _, _ := run(append([]string{"review"}, args...)...)
+		if code != 0 && code != 1 && code != 2 {
+			t.Fatalf("%v: exit %d", args, code)
+		}
 	}
 }
