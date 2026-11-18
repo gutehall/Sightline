@@ -102,7 +102,7 @@ test("unmodeled hops are unknown, never reachable, and say why", () => {
 });
 
 test("the fixture rule files validate against the rule schema", () => {
-  for (const f of ["architect.json", "empty.json"]) {
+  for (const f of ["architect.json", "architect-v2.json", "empty.json"]) {
     const doc = read(`./fixtures/rules/${f}`);
     assert.ok(validateRules(doc), `${f}: ${JSON.stringify(validateRules.errors)}`);
   }

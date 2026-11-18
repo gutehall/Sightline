@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "eu-only",
+      "kind": "allowed_regions",
+      "regions": [
+        "eu-north-1"
+      ]
+    },
+    {
+      "id": "no-public-data",
+      "kind": "no_public_path",
+      "bucket": "sightline-data"
+    },
+    {
+      "id": "no-cross-account",
+      "kind": "ban_cross_account_principal",
+      "bucket": "sightline-*"
+    },
+    {
+      "id": "app-reads",
+      "kind": "allow_principal_action",
+      "principal": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:GetObject",
+      "bucket": "sightline-data"
+    },
+    {
+      "id": "app-decrypts",
+      "kind": "allow_principal_action",
+      "principal": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:Decrypt",
+      "resource": "alias/app-*"
+    },
+    {
+      "id": "app-reads-secret",
+      "kind": "allow_principal_action",
+      "principal": "arn:aws:iam::111111111111:role/app",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "app/*"
+    },
+    {
+      "id": "app-reads-orders",
+      "kind": "allow_principal_action",
+      "principal": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:GetItem",
+      "resource": "orders"
+    }
+  ]
+}

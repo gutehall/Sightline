@@ -53,3 +53,19 @@ Golden verdicts are `test/golden/path-*.verdict.json`.
 
 - `interface-endpoint/`: no route to S3, but an S3 interface endpoint in the same VPC with a security group that allows TCP 443 from the VPC. Reachable; the evidence names the endpoint, its subnet, and the security group rule.
 - `privatelink/`: a PrivateLink endpoint to a service the plan does not describe. The subnet would otherwise be unreachable; it is unknown because the service could proxy S3.
+
+## v2
+
+`v2/` holds the fixtures for the data plane and network ACLs. They are data: the v2 loader and engines are built against them.
+
+| Path | What it is |
+|------|------------|
+| `v2/passing/plan.json`, `v2/failing/plan.json` | The v1 passing and failing plans plus a KMS key (with an alias), a secret, a DynamoDB table, their policies, an identity policy for the data actions, and a fully stated network ACL. Passing: the key policy delegates to IAM, the secret has no resource policy, the table policy names only the app role. Failing: another account can `kms:Decrypt`, anyone can read the secret, another account can read the table |
+| `v2/cloudformation/{passing,failing}/` | The same shapes as a template and a change set (every resource is an Add) |
+| `v2/cdk/{passing,failing}/` | The same shapes as a checked-in synth directory, with hashed logical ids and `AWS::CDK::Metadata` |
+| `v2/acl-allow/` | A fully stated network ACL that allows outbound TCP 443 and inbound ephemeral ports |
+| `v2/acl-deny/` | A fully stated ACL where a deny with a lower rule number than a matching allow decides first |
+| `v2/acl-partial/` | An ACL the plan does not fully state: outbound only, inbound never mentioned |
+| `rules/architect-v2.json` | The v1 rules plus `kms:Decrypt`, `secretsmanager:GetSecretValue`, and `dynamodb:GetItem` rules |
+
+Every key, secret, and table carries the AWS documentation example access key as a tag so the loader has secret-shaped values to drop. It is not a real credential. The files were generated once and are checked in; nothing is generated or fetched at test time.
