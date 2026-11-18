@@ -1,0 +1,574 @@
+package loader
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/gutehall/Sightline/internal/graph"
+)
+
+// CFNOptions fill values a template leaves symbolic. Without them, AWS::AccountId and
+// AWS::Region stay as ${AWS::AccountId} and ${AWS::Region} placeholders in the graph.
+type CFNOptions struct {
+	AccountID string
+	Region    string
+}
+
+type cfnTemplate struct {
+	Resources  *map[string]cfnResource `json:"Resources"`
+	Parameters map[string]struct {
+		Default any `json:"Default"`
+	} `json:"Parameters"`
+}
+
+type cfnResource struct {
+	Type       string         `json:"Type"`
+	Properties map[string]any `json:"Properties"`
+}
+
+type cfnChangeSet struct {
+	Changes *[]struct {
+		ResourceChange struct {
+			Action            string `json:"Action"`
+			LogicalResourceID string `json:"LogicalResourceId"`
+		} `json:"ResourceChange"`
+	} `json:"Changes"`
+}
+
+// LoadCloudFormationTemplate loads a template for a new stack: every resource is a create.
+// The template must be JSON (aws cloudformation get-template, or cdk synth).
+func LoadCloudFormationTemplate(templatePath string, opts CFNOptions) (*graph.Graph, *Report, error) {
+	data, err := os.ReadFile(templatePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parseCloudFormation(data, nil, opts, "cloudformation")
+}
+
+// LoadCloudFormationChangeSet loads a change set (aws cloudformation describe-change-set JSON)
+// together with the template it applies. The change set gives each resource's action; the
+// template gives its properties. Resources the change set removes are not in the resulting
+// state and are not nodes. Resources the change set does not mention are no-ops.
+func LoadCloudFormationChangeSet(changeSetPath, templatePath string, opts CFNOptions) (*graph.Graph, *Report, error) {
+	csData, err := os.ReadFile(changeSetPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	tplData, err := os.ReadFile(templatePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ParseCloudFormationChangeSet(csData, tplData, opts)
+}
+
+// ParseCloudFormationChangeSet is LoadCloudFormationChangeSet on bytes.
+func ParseCloudFormationChangeSet(changeSet, template []byte, opts CFNOptions) (*graph.Graph, *Report, error) {
+	var cs cfnChangeSet
+	if err := json.NewDecoder(bytes.NewReader(changeSet)).Decode(&cs); err != nil {
+		return nil, nil, fmt.Errorf("%w: change set: %v", ErrInvalidPlan, err)
+	}
+	if cs.Changes == nil {
+		return nil, nil, fmt.Errorf("%w: change set has no Changes", ErrInvalidPlan)
+	}
+	actions := map[string]string{}
+	for _, c := range *cs.Changes {
+		actions[c.ResourceChange.LogicalResourceID] = c.ResourceChange.Action
+	}
+	return parseCloudFormation(template, actions, opts, "cloudformation")
+}
+
+// ParseCloudFormationTemplate is LoadCloudFormationTemplate on bytes. source is the graph
+// source kind: "cloudformation" or "cdk".
+func ParseCloudFormationTemplate(template []byte, opts CFNOptions, source string) (*graph.Graph, *Report, error) {
+	return parseCloudFormation(template, nil, opts, source)
+}
+
+// cfnChange maps a change set action to a graph change. ok is false for a removed resource.
+func cfnChange(actions map[string]string, logical string) (change string, ok bool) {
+	if actions == nil {
+		return "create", true
+	}
+	switch actions[logical] {
+	case "":
+		return "no-op", true
+	case "Add", "Import":
+		return "create", true
+	case "Remove":
+		return "", false
+	}
+	return "update", true // Modify, Dynamic
+}
+
+type cfnCtx struct {
+	opts   CFNOptions
+	refs   map[string]string // logical id -> key other nodes use to refer to it
+	types  map[string]string // logical id -> CloudFormation type
+	params map[string]any
+}
+
+func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions, source string) (*graph.Graph, *Report, error) {
+	var tpl cfnTemplate
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&tpl); err != nil {
+		return nil, nil, fmt.Errorf("%w: template must be JSON: %v", ErrInvalidPlan, err)
+	}
+	if tpl.Resources == nil {
+		return nil, nil, fmt.Errorf("%w: template has no Resources", ErrInvalidPlan)
+	}
+	res := *tpl.Resources
+
+	logicals := make([]string, 0, len(res))
+	for id := range res {
+		logicals = append(logicals, id)
+	}
+	sort.Strings(logicals)
+
+	c := &cfnCtx{opts: opts, refs: map[string]string{}, types: map[string]string{}, params: map[string]any{}}
+	for name, p := range tpl.Parameters {
+		c.params[name] = p.Default
+	}
+	for _, id := range logicals {
+		r := res[id]
+		c.types[id] = r.Type
+		c.refs[id] = id
+		switch r.Type {
+		case "AWS::S3::Bucket":
+			if n, ok := r.Properties["BucketName"].(string); ok && n != "" {
+				c.refs[id] = n
+			}
+		case "AWS::IAM::Role":
+			if n, ok := r.Properties["RoleName"].(string); ok && n != "" {
+				c.refs[id] = n
+			}
+		case "AWS::IAM::ManagedPolicy":
+			if n, ok := r.Properties["ManagedPolicyName"].(string); ok && n != "" {
+				c.refs[id] = n
+			}
+		}
+	}
+
+	g := &graph.Graph{Version: graph.Version, Source: graph.Source{Kind: source}, Resources: []graph.Resource{}}
+	rep := &Report{}
+	subnetRT := map[string]string{} // subnet ref -> route table ref, from associations
+	igwVPC := map[string]string{}   // igw ref -> vpc, from gateway attachments
+
+	for _, id := range logicals {
+		r := res[id]
+		if hasSecret(id) || hasSecret(r.Type) {
+			return nil, nil, fmt.Errorf("%w: a logical id or type held a secret-shaped value", ErrInvalidPlan)
+		}
+		chg, present := cfnChange(actions, id)
+		if !present {
+			continue
+		}
+		props := map[string]any{}
+		if r.Properties != nil {
+			props, _ = c.resolve(r.Properties).(map[string]any)
+		}
+		scrub(props, id, "properties", rep)
+		a := attrs(props)
+
+		switch r.Type {
+		case "AWS::EC2::SubnetRouteTableAssociation":
+			subnetRT[a.str("SubnetId")] = a.str("RouteTableId")
+			continue
+		case "AWS::EC2::VPCGatewayAttachment":
+			if gw := a.str("InternetGatewayId"); gw != "" {
+				igwVPC[gw] = a.str("VpcId")
+			}
+			continue
+		}
+
+		nodes, known, err := c.convert(id, r.Type, chg, a)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, id, err)
+		}
+		if !known {
+			g.Skipped = append(g.Skipped, graph.Skipped{Address: id, Type: r.Type})
+			continue
+		}
+		for i := range nodes {
+			if f := requiredMissing(&nodes[i]); f != "" {
+				if secretDroppedFor(rep, id) {
+					return nil, nil, fmt.Errorf("%w: %s: %w (%s)", ErrInvalidPlan, id, errSecretRequired, f)
+				}
+				return nil, nil, fmt.Errorf("%w: %s: required field %s is missing", ErrInvalidPlan, id, f)
+			}
+		}
+		g.Resources = append(g.Resources, nodes...)
+	}
+
+	for i := range g.Resources {
+		n := &g.Resources[i]
+		switch n.Type {
+		case graph.TypeSubnet:
+			if rt, ok := subnetRT[n.ID]; ok {
+				n.RouteTable = rt
+			}
+		case graph.TypeInternetGateway:
+			if vpc, ok := igwVPC[n.ID]; ok {
+				n.VPCID = vpc
+			}
+		}
+	}
+	synthesizeEndpointRoutes(g)
+	return g, rep, nil
+}
+
+func (c *cfnCtx) account() string {
+	if c.opts.AccountID != "" {
+		return c.opts.AccountID
+	}
+	return "${AWS::AccountId}"
+}
+
+func (c *cfnCtx) region() string {
+	if c.opts.Region != "" {
+		return c.opts.Region
+	}
+	return "${AWS::Region}"
+}
+
+// convert maps one CloudFormation resource to graph nodes. known is false for a type that
+// is not modeled in v1 (it is skipped and named).
+func (c *cfnCtx) convert(id, typ, chg string, a attrs) (nodes []graph.Resource, known bool, err error) {
+	base := func(t string) graph.Resource {
+		return graph.Resource{Address: id, Change: chg, Type: t}
+	}
+	key := c.refs[id]
+	switch typ {
+	case "AWS::S3::Bucket":
+		n := base(graph.TypeS3Bucket)
+		n.Name, n.ARN, n.AccountID = key, "arn:aws:s3:::"+key, c.opts.AccountID
+		return []graph.Resource{n}, true, nil
+	case "AWS::S3::BucketPolicy":
+		n := base(graph.TypeS3BucketPolicy)
+		n.Bucket = a.str("Bucket")
+		n.Policy, err = docOf(a["PolicyDocument"])
+		return []graph.Resource{n}, true, err
+	case "AWS::IAM::Role":
+		n := base(graph.TypeIAMRole)
+		n.Name, n.ARN, n.AccountID = key, "arn:aws:iam::"+c.account()+":role/"+key, c.opts.AccountID
+		n.PermissionsBoundary = a.str("PermissionsBoundary")
+		if n.AssumeRolePolicy, err = docOf(a["AssumeRolePolicyDocument"]); err != nil {
+			return nil, true, err
+		}
+		nodes = []graph.Resource{n}
+		for i, p := range a.list("Policies") {
+			pa := attrs(p)
+			in := graph.Resource{Address: fmt.Sprintf("%s/Policies[%d]", id, i), Change: chg, Type: graph.TypeIAMPolicy, Name: pa.str("PolicyName"), Role: key}
+			if in.Policy, err = docOf(pa["PolicyDocument"]); err != nil {
+				return nil, true, err
+			}
+			nodes = append(nodes, in)
+		}
+		for i, arn := range a.strs("ManagedPolicyArns") {
+			nodes = append(nodes, graph.Resource{Address: fmt.Sprintf("%s/ManagedPolicyArns[%d]", id, i), Change: chg, Type: graph.TypeIAMPolicyAttach, Role: key, PolicyARN: arn})
+		}
+		return nodes, true, nil
+	case "AWS::IAM::Policy", "AWS::IAM::ManagedPolicy":
+		roles := a.strs("Roles")
+		if len(roles) == 0 {
+			return nil, false, nil // attached only to users or groups: not modeled
+		}
+		doc, err := docOf(a["PolicyDocument"])
+		if err != nil {
+			return nil, true, err
+		}
+		for i, role := range roles {
+			n := graph.Resource{Address: fmt.Sprintf("%s[%d]", id, i), Change: chg, Type: graph.TypeIAMPolicy, Role: role, Policy: doc}
+			if typ == "AWS::IAM::Policy" {
+				n.Name = a.str("PolicyName")
+			} else {
+				n.Name, n.ARN = key, "arn:aws:iam::"+c.account()+":policy/"+key
+			}
+			nodes = append(nodes, n)
+		}
+		return nodes, true, nil
+	case "AWS::EC2::SecurityGroup":
+		n := base(graph.TypeSecurityGroup)
+		n.ID, n.VPCID = key, a.str("VpcId")
+		for _, r := range a.list("SecurityGroupIngress") {
+			n.Rules = append(n.Rules, cfnRule("ingress", attrs(r)))
+		}
+		for _, r := range a.list("SecurityGroupEgress") {
+			n.Rules = append(n.Rules, cfnRule("egress", attrs(r)))
+		}
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::SecurityGroupIngress", "AWS::EC2::SecurityGroupEgress":
+		n := base(graph.TypeSecurityGroupRule)
+		dir := "ingress"
+		if typ == "AWS::EC2::SecurityGroupEgress" {
+			dir = "egress"
+		}
+		n.SecurityGroup = a.str("GroupId")
+		rule := cfnRule(dir, a)
+		n.Rule = &rule
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::Subnet":
+		n := base(graph.TypeSubnet)
+		n.ID, n.VPCID, n.CIDRBlock, n.AvailabilityZone = key, a.str("VpcId"), a.str("CidrBlock"), a.str("AvailabilityZone")
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::RouteTable":
+		n := base(graph.TypeRouteTable)
+		n.ID, n.VPCID = key, a.str("VpcId")
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::Route":
+		n := base(graph.TypeRoute)
+		n.RouteTable = a.str("RouteTableId")
+		n.Destination = firstNonEmpty(a.str("DestinationCidrBlock"), a.str("DestinationIpv6CidrBlock"), a.str("DestinationPrefixListId"))
+		switch {
+		case a.str("GatewayId") != "":
+			gw := a.str("GatewayId")
+			n.Target = gw
+			switch {
+			case gw == "local":
+				n.TargetKind = graph.TargetLocal
+			case c.isType(gw, "AWS::EC2::InternetGateway") || strings.HasPrefix(gw, "igw-"):
+				n.TargetKind = graph.TargetInternetGateway
+			default:
+				n.TargetKind = graph.TargetOther
+			}
+		case a.str("NatGatewayId") != "":
+			n.TargetKind, n.Target = graph.TargetNATGateway, a.str("NatGatewayId")
+		case a.str("VpcEndpointId") != "":
+			n.TargetKind, n.Target = graph.TargetGatewayEndpoint, a.str("VpcEndpointId")
+		default:
+			n.TargetKind = graph.TargetOther
+		}
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::NatGateway":
+		n := base(graph.TypeNATGateway)
+		n.ID, n.Subnet = key, a.str("SubnetId")
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::InternetGateway":
+		n := base(graph.TypeInternetGateway)
+		n.ID = key
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::VPCEndpoint":
+		if t := a.str("VpcEndpointType"); t != "" && t != "Gateway" {
+			return nil, false, nil // interface endpoints are out of v1
+		}
+		n := base(graph.TypeVPCGatewayEndpoint)
+		n.ID, n.VPCID, n.Service, n.RouteTables = key, a.str("VpcId"), a.str("ServiceName"), a.strs("RouteTableIds")
+		n.Policy, err = docOf(a["PolicyDocument"])
+		return []graph.Resource{n}, true, err
+	}
+	return nil, false, nil
+}
+
+func (c *cfnCtx) isType(ref, cfnType string) bool {
+	for id, k := range c.refs {
+		if k == ref && c.types[id] == cfnType {
+			return true
+		}
+	}
+	return false
+}
+
+func cfnRule(direction string, a attrs) graph.SGRule {
+	r := graph.SGRule{Direction: direction, Protocol: a.str("IpProtocol")}
+	if v, ok := a.integer("FromPort"); ok {
+		r.FromPort = &v
+	}
+	if v, ok := a.integer("ToPort"); ok {
+		r.ToPort = &v
+	}
+	if v := firstNonEmpty(a.str("CidrIp")); v != "" {
+		r.CIDRBlocks = []string{v}
+	}
+	if v := a.str("CidrIpv6"); v != "" {
+		r.IPv6CIDRs = []string{v}
+	}
+	for _, k := range []string{"SourceSecurityGroupId", "DestinationSecurityGroupId"} {
+		if v := a.str(k); v != "" {
+			r.SecurityGroup = append(r.SecurityGroup, v)
+		}
+	}
+	for _, k := range []string{"SourcePrefixListId", "DestinationPrefixListId"} {
+		if v := a.str(k); v != "" {
+			r.PrefixLists = append(r.PrefixLists, v)
+		}
+	}
+	return r
+}
+
+// docOf turns a resolved policy document into compact JSON. An absent document is nil.
+func docOf(v any) (graph.RawPolicy, error) {
+	if v == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// --- intrinsic functions ---
+
+var subVar = regexp.MustCompile(`\$\{([^}]+)\}`)
+
+func unresolved(name string) string { return "${unresolved:" + name + "}" }
+
+// resolve replaces Ref, Fn::GetAtt, Fn::Sub and Fn::Join with strings. Any other intrinsic
+// becomes a ${unresolved:...} placeholder, which an engine must treat as unknown.
+func (c *cfnCtx) resolve(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		if len(t) == 1 {
+			for k, arg := range t {
+				if k == "Ref" || strings.HasPrefix(k, "Fn::") {
+					return c.intrinsic(k, arg)
+				}
+			}
+		}
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[k] = c.resolve(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = c.resolve(x)
+		}
+		return out
+	}
+	return v
+}
+
+func (c *cfnCtx) intrinsic(name string, arg any) any {
+	switch name {
+	case "Ref":
+		s, _ := arg.(string)
+		return c.ref(s)
+	case "Fn::GetAtt":
+		var res, attr string
+		switch a := arg.(type) {
+		case []any:
+			if len(a) == 2 {
+				res, _ = a[0].(string)
+				attr, _ = a[1].(string)
+			}
+		case string:
+			if p := strings.SplitN(a, ".", 2); len(p) == 2 {
+				res, attr = p[0], p[1]
+			}
+		}
+		return c.getAtt(res, attr)
+	case "Fn::Sub":
+		switch a := arg.(type) {
+		case string:
+			return c.sub(a, nil)
+		case []any:
+			if len(a) == 2 {
+				s, _ := a[0].(string)
+				vars, _ := c.resolve(a[1]).(map[string]any)
+				return c.sub(s, vars)
+			}
+		}
+	case "Fn::Join":
+		if a, ok := arg.([]any); ok && len(a) == 2 {
+			delim, _ := a[0].(string)
+			list, _ := c.resolve(a[1]).([]any)
+			parts := make([]string, len(list))
+			for i, x := range list {
+				parts[i] = fmt.Sprint(x)
+			}
+			return strings.Join(parts, delim)
+		}
+	}
+	return unresolved(name)
+}
+
+func (c *cfnCtx) ref(name string) string {
+	switch name {
+	case "AWS::AccountId":
+		return c.account()
+	case "AWS::Region":
+		return c.region()
+	case "AWS::Partition":
+		return "aws"
+	}
+	if k, ok := c.refs[name]; ok {
+		return k
+	}
+	if d, ok := c.params[name]; ok && d != nil {
+		return fmt.Sprint(d)
+	}
+	return "${" + name + "}"
+}
+
+func (c *cfnCtx) getAtt(res, attr string) string {
+	k, ok := c.refs[res]
+	if !ok {
+		return "${" + res + "." + attr + "}"
+	}
+	switch {
+	case attr == "Arn" && c.types[res] == "AWS::S3::Bucket":
+		return "arn:aws:s3:::" + k
+	case attr == "Arn" && c.types[res] == "AWS::IAM::Role":
+		return "arn:aws:iam::" + c.account() + ":role/" + k
+	case attr == "Arn" && c.types[res] == "AWS::IAM::ManagedPolicy":
+		return "arn:aws:iam::" + c.account() + ":policy/" + k
+	case attr == "GroupId" && c.types[res] == "AWS::EC2::SecurityGroup":
+		return k
+	}
+	return "${" + res + "." + attr + "}"
+}
+
+func (c *cfnCtx) sub(s string, vars map[string]any) string {
+	return subVar.ReplaceAllStringFunc(s, func(m string) string {
+		name := m[2 : len(m)-1]
+		switch {
+		case strings.HasPrefix(name, "!"):
+			return "${" + name[1:] + "}"
+		case vars != nil && vars[name] != nil:
+			return fmt.Sprint(vars[name])
+		case strings.Contains(name, "."):
+			p := strings.SplitN(name, ".", 2)
+			return c.getAtt(p[0], p[1])
+		}
+		return c.ref(name)
+	})
+}
+
+// --- shared graph normalization ---
+
+// synthesizeEndpointRoutes adds the route a gateway endpoint creates in each route table it is
+// attached to, unless the graph already has one. AWS adds this managed prefix-list route
+// itself, so CloudFormation and Terraform plans do not list it.
+func synthesizeEndpointRoutes(g *graph.Graph) {
+	have := map[string]bool{}
+	for _, r := range g.Resources {
+		if r.Type == graph.TypeRoute && r.TargetKind == graph.TargetGatewayEndpoint {
+			have[r.RouteTable+"|"+r.Target] = true
+		}
+	}
+	var add []graph.Resource
+	for _, e := range g.Resources {
+		if e.Type != graph.TypeVPCGatewayEndpoint {
+			continue
+		}
+		for _, rt := range e.RouteTables {
+			if have[rt+"|"+e.ID] {
+				continue
+			}
+			add = append(add, graph.Resource{
+				Address:     e.Address + "/route/" + rt,
+				Change:      e.Change,
+				Type:        graph.TypeRoute,
+				RouteTable:  rt,
+				Destination: "prefix-list:" + e.Service,
+				TargetKind:  graph.TargetGatewayEndpoint,
+				Target:      e.ID,
+			})
+		}
+	}
+	g.Resources = append(g.Resources, add...)
+}

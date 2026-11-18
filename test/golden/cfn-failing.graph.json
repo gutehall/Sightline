@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "cloudformation"
+  },
+  "resources": [
+    {
+      "address": "AppRole",
+      "change": "create",
+      "type": "iam_role",
+      "name": "app",
+      "arn": "arn:aws:iam::111111111111:role/app",
+      "account_id": "111111111111",
+      "assume_role_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRole",
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "AppRole/Policies[0]",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-read",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "ReadData"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role": "app"
+    },
+    {
+      "address": "DataBucket",
+      "change": "create",
+      "type": "s3_bucket",
+      "name": "sightline-data",
+      "arn": "arn:aws:s3:::sightline-data",
+      "account_id": "111111111111"
+    },
+    {
+      "address": "DataBucketPolicy",
+      "change": "create",
+      "type": "s3_bucket_policy",
+      "bucket": "sightline-data",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::222222222222:root"
+            },
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "Access"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "Igw",
+      "change": "create",
+      "type": "internet_gateway",
+      "id": "Igw",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "InternetRoute",
+      "change": "create",
+      "type": "route",
+      "route_table": "PrivateRouteTable",
+      "destination": "0.0.0.0/0",
+      "target_kind": "internet_gateway",
+      "target": "Igw"
+    },
+    {
+      "address": "PrivateRouteTable",
+      "change": "create",
+      "type": "route_table",
+      "id": "PrivateRouteTable",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "PrivateSubnet",
+      "change": "create",
+      "type": "subnet",
+      "id": "PrivateSubnet",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "PrivateRouteTable"
+    }
+  ]
+}

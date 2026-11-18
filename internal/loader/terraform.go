@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/gutehall/Sightline/internal/graph"
@@ -52,6 +53,7 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 		return nil, nil, fmt.Errorf("%w: missing format_version or resource_changes", ErrInvalidPlan)
 	}
 	rep := &Report{}
+	assoc := map[string]string{} // subnet id -> route table id
 
 	g := &graph.Graph{
 		Version:   graph.Version,
@@ -65,6 +67,14 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 		}
 		if rc.Change.After != nil {
 			scrub(rc.Change.After, rc.Address, "after", rep)
+		}
+		if rc.Type == "aws_route_table_association" {
+			// Folded into the subnet's route_table; not a node and not skipped.
+			a := attrs(rc.Change.After)
+			if sub := a.str("subnet_id"); sub != "" {
+				assoc[sub] = a.str("route_table_id")
+			}
+			continue
 		}
 		r, known, err := convert(rc)
 		if err != nil {
@@ -85,6 +95,14 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 			g.Resources = append(g.Resources, *r)
 		}
 	}
+	for i := range g.Resources {
+		if n := &g.Resources[i]; n.Type == graph.TypeSubnet {
+			if rt, ok := assoc[n.ID]; ok {
+				n.RouteTable = rt
+			}
+		}
+	}
+	synthesizeEndpointRoutes(g)
 	return g, rep, nil
 }
 
@@ -265,8 +283,14 @@ func (a attrs) list(k string) []map[string]any {
 }
 
 func (a attrs) integer(k string) (int, bool) {
-	f, ok := a[k].(float64)
-	return int(f), ok
+	switch v := a[k].(type) {
+	case float64:
+		return int(v), true
+	case string:
+		n, err := strconv.Atoi(v)
+		return n, err == nil
+	}
+	return 0, false
 }
 
 // policy reads a policy document given as a JSON string, as Terraform plans carry it.
