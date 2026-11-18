@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/rules.schema.json",
   "title": "Sightline rule file",
-  "description": "Rule kinds: DM3-882 / docs/decisions/0003-rule-file.md. An empty rule list is valid. Patterns are exact or a single trailing wildcard.",
+  "description": "Rule kinds: docs/decisions/0003-rule-file.md. An empty rule list is valid. Patterns are exact or a single trailing wildcard.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "rules"],

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/verdict.schema.json",
   "title": "Sightline verdict",
-  "description": "Fields and result words: DM3-881 / docs/decisions/0002-verdict.md. Findings are ordered by kind, subject, resource, action.",
+  "description": "Fields and result words: docs/decisions/0002-verdict.md. Findings are ordered by kind, subject, resource, action.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "findings"],

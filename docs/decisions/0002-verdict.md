@@ -1,4 +1,4 @@
-# 0002 — Verdict shape (DM3-881)
+# 0002 — Verdict shape
 
 Status: decided
 
@@ -29,5 +29,5 @@ Review, CI, and the acceptance fixture all print the same verdict. The fields ha
 
 ## Consequences
 
-- The verdict schema (DM3-885) uses these fields and result words.
-- A different shape requires updating DM3-885 before it leaves Backlog.
+- The verdict schema uses these fields and result words.
+- A different shape requires updating the schema issue before it leaves Backlog.

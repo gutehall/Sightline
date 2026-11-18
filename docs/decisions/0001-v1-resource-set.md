@@ -1,4 +1,4 @@
-# 0001 — v1 resource set (DM3-880)
+# 0001 — v1 resource set
 
 Status: decided
 
@@ -31,5 +31,5 @@ The loader, the identity engine, and the path engine all assume the same set of 
 
 ## Consequences
 
-- The graph schema (DM3-885) lists exactly these types.
-- A different set requires updating DM3-885 and the loader issue (DM3-887) before they leave Backlog.
+- The graph schema lists exactly these types.
+- A different set requires updating the schema issue and the loader issue before they leave Backlog.

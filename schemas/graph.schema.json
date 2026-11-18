@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/graph.schema.json",
   "title": "Sightline normalized graph",
-  "description": "v1 resource set: DM3-880 / docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
+  "description": "v1 resource set: docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "source", "resources"],
