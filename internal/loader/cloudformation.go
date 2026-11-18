@@ -344,6 +344,12 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 			n.TargetKind, n.Target = graph.TargetGatewayEndpoint, a.str("VpcEndpointId")
 		default:
 			n.TargetKind = graph.TargetOther
+			for _, k := range []string{"TransitGatewayId", "VpcPeeringConnectionId", "NetworkInterfaceId", "EgressOnlyInternetGatewayId", "CarrierGatewayId", "LocalGatewayId", "InstanceId"} {
+				if v := a.str(k); v != "" {
+					n.Target = v
+					break
+				}
+			}
 		}
 		return []graph.Resource{n}, true, nil
 	case "AWS::EC2::NatGateway":

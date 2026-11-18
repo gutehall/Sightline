@@ -63,7 +63,7 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");
@@ -90,4 +90,12 @@ test("path verdicts: passing is reachable, no route is unreachable, a route to t
   assert.equal(result("noroute", "aws_subnet.private"), "unreachable");
   assert.equal(result("failing", "aws_subnet.private"), "unknown");
   assert.equal(result("nat", "aws_subnet.private"), "reachable");
+});
+
+test("unmodeled hops are unknown, never reachable, and say why", () => {
+  for (const n of ["nacl", "tgw", "firewall"]) {
+    const f = read(`./golden/path-${n}.verdict.json`).findings[0];
+    assert.equal(f.result, "unknown", n);
+    assert.ok(f.evidence.some((e) => e.startsWith("unknown:")), n);
+  }
 });

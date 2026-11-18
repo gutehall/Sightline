@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "path:aws_subnet.private:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.private",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "unknown",
+      "evidence": [
+        "subnet:aws_subnet.private",
+        "route-table:aws_route_table.private",
+        "route:aws_route.firewall",
+        "unknown:endpoint vpce-fw is not in the plan; it may be an interface endpoint or a firewall, which are not modeled"
+      ]
+    }
+  ]
+}
