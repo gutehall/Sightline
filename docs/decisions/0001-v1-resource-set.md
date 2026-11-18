@@ -33,3 +33,12 @@ The loader, the identity engine, and the path engine all assume the same set of 
 
 - The graph schema lists exactly these types.
 - A different set requires updating the schema issue and the loader issue before they leave Backlog.
+
+## Addendum: after v1
+
+Two of the out-of-v1 items are now modeled, as later proofs on the same verdict:
+
+- **Transit Gateway.** Nodes for the gateway, its VPC attachments, its route tables, and their routes. A default route to a Transit Gateway is followed to an egress VPC and on through a NAT gateway and an internet gateway. Peering, VPN, and Direct Connect attachments are still not modeled; if the plan has them, a path that depends on the Transit Gateway route table stays unknown.
+- **Interface endpoints.** A node with its subnets, security groups, private DNS setting, and policy. An S3 interface endpoint proves a path when its security group allows TCP 443 from the subnet. A security group that names another security group or a prefix list as the source cannot be proved. A PrivateLink service the plan does not describe leaves an otherwise unreachable subnet unknown.
+
+Session policies and resource control policies are still out.

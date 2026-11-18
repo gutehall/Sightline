@@ -392,8 +392,21 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 		n.ID = key
 		return []graph.Resource{n}, true, nil
 	case "AWS::EC2::VPCEndpoint":
-		if t := a.str("VpcEndpointType"); t != "" && t != "Gateway" {
-			return nil, false, nil // interface endpoints are out of v1
+		if t := a.str("VpcEndpointType"); t == "Interface" {
+			n := base(graph.TypeVPCInterfaceEndpoint)
+			n.ID, n.VPCID, n.Service = key, a.str("VpcId"), a.str("ServiceName")
+			n.Subnets, n.SecurityGroups = a.strs("SubnetIds"), a.strs("SecurityGroupIds")
+			switch v := a["PrivateDnsEnabled"].(type) {
+			case bool:
+				n.PrivateDNS = &v
+			case string:
+				b := v == "true"
+				n.PrivateDNS = &b
+			}
+			n.Policy, err = docOf(a["PolicyDocument"])
+			return []graph.Resource{n}, true, err
+		} else if t != "" && t != "Gateway" {
+			return nil, false, nil // other endpoint types (Gateway Load Balancer, ...) are skipped
 		}
 		n := base(graph.TypeVPCGatewayEndpoint)
 		n.ID, n.VPCID, n.Service, n.RouteTables = key, a.str("VpcId"), a.str("ServiceName"), a.strs("RouteTableIds")

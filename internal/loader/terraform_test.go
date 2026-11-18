@@ -35,7 +35,7 @@ func normalize(t *testing.T, v any) any {
 }
 
 func TestFixturesMatchGoldenGraphs(t *testing.T) {
-	for _, name := range []string{"passing", "failing", "secret", "tgw-egress"} {
+	for _, name := range []string{"passing", "failing", "secret", "tgw-egress", "interface-endpoint"} {
 		t.Run(name, func(t *testing.T) {
 			g, _, err := LoadTerraformPlan(filepath.Join(fixtures, name, "plan.json"))
 			if err != nil {
@@ -79,14 +79,36 @@ func TestUnsupportedTypesAreSkippedNotNodes(t *testing.T) {
 	}
 }
 
-func TestInterfaceEndpointIsSkipped(t *testing.T) {
+func TestInterfaceEndpointIsANodeAndOtherEndpointTypesAreSkipped(t *testing.T) {
 	g, _, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
-	  {"address":"aws_vpc_endpoint.i","type":"aws_vpc_endpoint","change":{"actions":["create"],"after":{"vpc_endpoint_type":"Interface"}}}]}`))
+	  {"address":"aws_vpc_endpoint.i","type":"aws_vpc_endpoint","change":{"actions":["create"],"after":{"id":"vpce-i","vpc_id":"vpc-1","vpc_endpoint_type":"Interface",
+	    "service_name":"com.amazonaws.eu-north-1.s3","subnet_ids":["subnet-a"],"security_group_ids":["sg-1"],"private_dns_enabled":true}}},
+	  {"address":"aws_vpc_endpoint.g","type":"aws_vpc_endpoint","change":{"actions":["create"],"after":{"vpc_endpoint_type":"GatewayLoadBalancer"}}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.Resources) != 0 || len(g.Skipped) != 1 {
-		t.Fatalf("resources=%d skipped=%d", len(g.Resources), len(g.Skipped))
+	if len(g.Resources) != 1 || len(g.Skipped) != 1 || g.Skipped[0].Address != "aws_vpc_endpoint.g" {
+		t.Fatalf("resources=%d skipped=%+v", len(g.Resources), g.Skipped)
+	}
+	e := g.Resources[0]
+	if e.Type != "vpc_interface_endpoint" || e.Service != "com.amazonaws.eu-north-1.s3" || len(e.Subnets) != 1 || len(e.SecurityGroups) != 1 || e.PrivateDNS == nil || !*e.PrivateDNS {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func TestNewerSecurityGroupRuleResources(t *testing.T) {
+	g, _, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
+	  {"address":"aws_vpc_security_group_ingress_rule.a","type":"aws_vpc_security_group_ingress_rule","change":{"actions":["create"],"after":{"security_group_id":"sg-1","ip_protocol":"tcp","from_port":443,"to_port":443,"cidr_ipv4":"10.0.0.0/16"}}},
+	  {"address":"aws_vpc_security_group_egress_rule.b","type":"aws_vpc_security_group_egress_rule","change":{"actions":["create"],"after":{"security_group_id":"sg-1","ip_protocol":"-1","referenced_security_group_id":"sg-2"}}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, out := g.Resources[0], g.Resources[1]
+	if in.SecurityGroup != "sg-1" || in.Rule.Direction != "ingress" || *in.Rule.FromPort != 443 || in.Rule.CIDRBlocks[0] != "10.0.0.0/16" {
+		t.Fatalf("%+v %+v", in, in.Rule)
+	}
+	if out.Rule.Direction != "egress" || out.Rule.SecurityGroup[0] != "sg-2" || len(g.Skipped) != 0 {
+		t.Fatalf("%+v %+v", out, g.Skipped)
 	}
 }
 

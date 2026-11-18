@@ -190,10 +190,20 @@ func TestCloudFormationSkippedTypesAreNamed(t *testing.T) {
 	}
 }
 
-func TestCloudFormationInterfaceEndpointIsSkipped(t *testing.T) {
-	g, _, err := ParseCloudFormationTemplate([]byte(`{"Resources":{"E":{"Type":"AWS::EC2::VPCEndpoint","Properties":{"VpcEndpointType":"Interface"}}}}`), CFNOptions{}, "cloudformation")
-	if err != nil || len(g.Resources) != 0 || len(g.Skipped) != 1 {
-		t.Fatalf("g=%+v err=%v", g, err)
+func TestCloudFormationInterfaceEndpointIsANodeAndOtherEndpointTypesAreSkipped(t *testing.T) {
+	g, _, err := ParseCloudFormationTemplate([]byte(`{"Resources":{
+	 "E":{"Type":"AWS::EC2::VPCEndpoint","Properties":{"VpcEndpointType":"Interface","VpcId":"vpc-1","ServiceName":"com.amazonaws.eu-north-1.s3",
+	   "SubnetIds":["subnet-a"],"SecurityGroupIds":["sg-1"],"PrivateDnsEnabled":true}},
+	 "F":{"Type":"AWS::EC2::VPCEndpoint","Properties":{"VpcEndpointType":"GatewayLoadBalancer"}}}}`), CFNOptions{}, "cloudformation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Resources) != 1 || len(g.Skipped) != 1 || g.Skipped[0].Address != "F" {
+		t.Fatalf("resources=%+v skipped=%+v", g.Resources, g.Skipped)
+	}
+	e := g.Resources[0]
+	if e.Type != "vpc_interface_endpoint" || e.PrivateDNS == nil || !*e.PrivateDNS || e.SecurityGroups[0] != "sg-1" {
+		t.Fatalf("%+v", e)
 	}
 }
 

@@ -132,7 +132,7 @@ func regionOf(r graph.Resource) (region string, regional, ok bool) {
 			return m[1], true, true
 		}
 		return "", true, false
-	case graph.TypeVPCGatewayEndpoint:
+	case graph.TypeVPCGatewayEndpoint, graph.TypeVPCInterfaceEndpoint:
 		if m := serviceRegion.FindStringSubmatch(r.Service); m != nil {
 			return m[1], true, true
 		}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/graph.schema.json",
   "title": "Sightline normalized graph",
-  "description": "v1 resource set (plus Transit Gateway nodes): docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
+  "description": "v1 resource set (plus Transit Gateway nodes and interface endpoints): docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -140,6 +140,9 @@
         },
         {
           "$ref": "#/$defs/transitGatewayRoute"
+        },
+        {
+          "$ref": "#/$defs/vpcInterfaceEndpoint"
         }
       ]
     },
@@ -714,6 +717,52 @@
         },
         "blackhole": {
           "type": "boolean"
+        }
+      }
+    },
+    "vpcInterfaceEndpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "vpc_interface_endpoint"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "service": {
+          "$ref": "#/$defs/str"
+        },
+        "subnets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "security_group_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "private_dns_enabled": {
+          "type": "boolean"
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
         }
       }
     }

@@ -48,3 +48,8 @@ Golden verdicts are `test/golden/path-*.verdict.json`.
 ## Transit Gateway
 
 `tgw-egress/`: a spoke subnet whose default route goes to a Transit Gateway. The spoke attachment is associated with a Transit Gateway route table whose default route goes to an egress VPC attachment, whose subnet routes to a NAT gateway and then an internet gateway. Reachable. The evidence lists every hop. `tgw/` (a route to a Transit Gateway that is not in the plan) stays unknown.
+
+## Interface endpoints and PrivateLink
+
+- `interface-endpoint/`: no route to S3, but an S3 interface endpoint in the same VPC with a security group that allows TCP 443 from the VPC. Reachable; the evidence names the endpoint, its subnet, and the security group rule.
+- `privatelink/`: a PrivateLink endpoint to a service the plan does not describe. The subnet would otherwise be unreachable; it is unknown because the service could proxy S3.
