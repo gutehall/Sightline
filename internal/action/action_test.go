@@ -423,3 +423,37 @@ func TestAcceptanceWorkflowChecksBothFixturesAgainstAReleasedBinary(t *testing.T
 		}
 	}
 }
+
+func TestEveryThirdPartyActionIsPinnedToACommit(t *testing.T) {
+	pinned := regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$`)
+	files, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows: %v", err)
+	}
+	for _, f := range files {
+		w := load(t, filepath.Join(".github", "workflows", filepath.Base(f)))
+		for name, job := range get(w, "jobs").(map[string]any) {
+			for _, s := range steps(t, map[string]any{"j": job}, "j", "steps") {
+				use, _ := s["uses"].(string)
+				if use == "" || use == "./" {
+					continue
+				}
+				if !pinned.MatchString(use) {
+					t.Errorf("%s job %s: %q is not pinned to a full commit SHA", filepath.Base(f), name, use)
+				}
+			}
+		}
+	}
+}
+
+func TestAcceptanceAfterAReleaseOnlyRunsForThisRepositorysOwnTagPush(t *testing.T) {
+	raw := text(t, ".github/workflows/acceptance.yml")
+	for _, want := range []string{
+		"github.event.workflow_run.event == 'push'",
+		"github.event.workflow_run.head_repository.full_name == github.repository",
+	} {
+		if strings.Count(raw, want) != 4 {
+			t.Errorf("every job must require %q", want)
+		}
+	}
+}
