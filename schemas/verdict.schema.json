@@ -2,37 +2,88 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/verdict.schema.json",
   "title": "Sightline verdict",
-  "description": "Fields and result words: docs/decisions/0002-verdict.md. Findings are ordered by kind, subject, resource, action.",
+  "description": "Fields and result words: docs/decisions/0002-verdict.md. Findings are ordered by kind, subject, resource, action. v2 adds the KMS, Secrets Manager and DynamoDB actions and the session, rcp and network-acl evidence layers.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "findings"],
+  "required": [
+    "version",
+    "findings"
+  ],
   "properties": {
-    "version": { "const": 1 },
+    "version": {
+      "const": 1
+    },
     "findings": {
       "type": "array",
-      "items": { "$ref": "#/$defs/finding" }
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
     }
   },
   "$defs": {
     "finding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "kind", "subject", "action", "resource", "result", "evidence"],
+      "required": [
+        "id",
+        "kind",
+        "subject",
+        "action",
+        "resource",
+        "result",
+        "evidence"
+      ],
       "properties": {
-        "id": { "$ref": "common.schema.json#/$defs/safeString" },
-        "kind": { "enum": ["identity", "path", "rule"] },
-        "subject": { "$ref": "common.schema.json#/$defs/safeString" },
-        "action": { "$ref": "common.schema.json#/$defs/safeString" },
-        "resource": { "$ref": "common.schema.json#/$defs/safeString" },
-        "result": { "enum": ["allow", "deny", "reachable", "unreachable", "unknown"] },
-        "evidence": {
-          "description": "A statement id, or the hop list.",
-          "oneOf": [
-            { "$ref": "common.schema.json#/$defs/safeString" },
-            { "$ref": "common.schema.json#/$defs/safeStringList" }
+        "id": {
+          "$ref": "common.schema.json#/$defs/safeString"
+        },
+        "kind": {
+          "enum": [
+            "identity",
+            "path",
+            "rule"
           ]
         },
-        "rule_id": { "$ref": "common.schema.json#/$defs/safeString" }
+        "subject": {
+          "$ref": "common.schema.json#/$defs/safeString"
+        },
+        "action": {
+          "$ref": "#/$defs/action"
+        },
+        "resource": {
+          "$ref": "common.schema.json#/$defs/safeString"
+        },
+        "result": {
+          "enum": [
+            "allow",
+            "deny",
+            "reachable",
+            "unreachable",
+            "unknown"
+          ]
+        },
+        "evidence": {
+          "description": "Evidence entries are statement ids, policy addresses, or hops. A layer prefix names the layer that decided: identity, bucket, key, secret, table, boundary, scp, session, rcp, or network-acl.",
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/safeString"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/safeStringList"
+            }
+          ]
+        },
+        "rule_id": {
+          "$ref": "common.schema.json#/$defs/safeString"
+        }
+      }
+    },
+    "action": {
+      "description": "A data-plane action (S3, KMS, Secrets Manager, DynamoDB), or the name of a path check or a rule kind.",
+      "type": "string",
+      "pattern": "^((s3:(GetObject|PutObject|DeleteObject|ListBucket))|(kms:(Decrypt|Encrypt|GenerateDataKey))|(secretsmanager:GetSecretValue)|(dynamodb:(GetItem|PutItem|DeleteItem|Query|Scan))|([a-z0-9][a-z0-9_-]*))$",
+      "not": {
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}"
       }
     }
   }

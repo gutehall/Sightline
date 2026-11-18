@@ -462,3 +462,45 @@ func TestGoldenRuleVerdicts(t *testing.T) {
 		})
 	}
 }
+
+// ---- v2 actions in the rule file ----
+
+func TestRuleFileCanNameTheV2Actions(t *testing.T) {
+	for _, action := range []string{"kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "secretsmanager:GetSecretValue",
+		"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "s3:GetObject"} {
+		doc := `{"version":1,"rules":[{"id":"x","kind":"allow_principal_action","principal":"arn:aws:iam::1:role/app","action":"` + action + `","resource":"data-*"}]}`
+		rs, err := Parse([]byte(doc))
+		if err != nil || len(rs) != 1 || rs[0].Resource != "data-*" || rs[0].Action != action {
+			t.Errorf("%s: %v %+v", action, err, rs)
+		}
+	}
+	for name, doc := range map[string]string{
+		"an action outside the list": `{"version":1,"rules":[{"id":"x","kind":"allow_principal_action","principal":"p","action":"kms:ScheduleKeyDeletion","resource":"k"}]}`,
+		"no bucket and no resource":  `{"version":1,"rules":[{"id":"x","kind":"allow_principal_action","principal":"p","action":"kms:Decrypt"}]}`,
+		"a mid-pattern wildcard":     `{"version":1,"rules":[{"id":"x","kind":"allow_principal_action","principal":"p","action":"kms:Decrypt","resource":"a*b"}]}`,
+		"no new kind":                `{"version":1,"rules":[{"id":"x","kind":"allow_principal_on_key","principal":"p","action":"kms:Decrypt","resource":"k"}]}`,
+		"an unknown field":           `{"version":1,"rules":[{"id":"x","kind":"allow_principal_action","principal":"p","action":"kms:Decrypt","resource":"k","key":"k"}]}`,
+	} {
+		if _, err := Parse([]byte(doc)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestARuleForAnActionTheEngineDoesNotEvaluateYetIsUnknownNotSilent(t *testing.T) {
+	g := &graph.Graph{Resources: []graph.Resource{{Address: "b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"}}}
+	rs := []Rule{{ID: "k", Kind: KindAllowPrincipalOn, Principal: "p", Action: "kms:Decrypt", Resource: "k*"}}
+	fs := Apply(rs, g, nil)
+	if len(fs) != 1 || fs[0].Result != verdict.Unknown || fs[0].RuleID != "k" || Passed(fs[0]) {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+func TestAnS3RuleMayNameTheBucketWithResource(t *testing.T) {
+	g := tf(t, "failing")
+	rs := []Rule{{ID: "who", Kind: KindAllowPrincipalOn, Principal: "arn:aws:iam::111111111111:role/app", Action: "s3:GetObject", Resource: "sightline-data"}}
+	fs := judge(t, g, rs)
+	if len(fs) != 1 || fs[0].Result != verdict.Deny {
+		t.Fatalf("%+v", fs)
+	}
+}

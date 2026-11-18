@@ -34,6 +34,7 @@ type Rule struct {
 
 	Regions   []string // allowed_regions
 	Bucket    string   // pattern; no_public_path, ban_cross_account_principal, allow_principal_action
+	Resource  string   // pattern; allow_principal_action on a key, secret, or table
 	Principal string   // pattern; allow_principal_action
 	Action    string   // allow_principal_action
 }
@@ -101,6 +102,7 @@ func Parse(data []byte) ([]Rule, error) {
 			Kind      string   `json:"kind"`
 			Regions   []string `json:"regions"`
 			Bucket    string   `json:"bucket"`
+			Resource  string   `json:"resource"`
 			Principal string   `json:"principal"`
 			Action    string   `json:"action"`
 		} `json:"rules"`
@@ -115,7 +117,7 @@ func Parse(data []byte) ([]Rule, error) {
 			return nil, fmt.Errorf("%w: /rules/%d/id: duplicate rule id", ErrInvalid, i)
 		}
 		seen[r.ID] = true
-		out = append(out, Rule{ID: r.ID, Kind: r.Kind, Regions: r.Regions, Bucket: r.Bucket, Principal: r.Principal, Action: r.Action})
+		out = append(out, Rule{ID: r.ID, Kind: r.Kind, Regions: r.Regions, Bucket: r.Bucket, Resource: r.Resource, Principal: r.Principal, Action: r.Action})
 	}
 	return out, nil
 }
