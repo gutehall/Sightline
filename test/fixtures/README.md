@@ -27,3 +27,12 @@ The Go loader turns each plan into the graph. `test/golden/*.graph.json` are its
 - `passing/scp.json`: an SCP that does not deny the call; the passing fixture still allows.
 
 Evidence entries are `<layer>:<sid or policy address>`, with layers `identity`, `bucket`, `boundary`, `scp`. A role finding with no SCP file carries `scp:not-applied`.
+
+## Network path
+
+- `passing/`: the private subnet reaches S3 through the gateway endpoint route. Reachable.
+- `noroute/`: a subnet and route table with no routes. Unreachable; the evidence ends in `missing:...`.
+- `nat/`: a private subnet whose default route goes to a NAT gateway in a public subnet that routes to an internet gateway. Reachable. The public subnet itself is unknown: a public IP for the workload is not modeled.
+- `failing/`: the private route table's default route goes straight to an internet gateway. Unknown, not reachable.
+
+Golden verdicts are `test/golden/path-*.verdict.json`.

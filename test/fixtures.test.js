@@ -63,7 +63,7 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");
@@ -82,4 +82,12 @@ test("the passing verdict allows GetObject for the app role; the failing one for
   const get = (n, subject) => read(`./golden/identity-${n}.verdict.json`).findings.find((f) => f.subject === subject && f.action === "s3:GetObject");
   assert.equal(get("passing", "arn:aws:iam::111111111111:role/app").result, "allow");
   assert.equal(get("failing", "arn:aws:iam::222222222222:root").result, "allow");
+});
+
+test("path verdicts: passing is reachable, no route is unreachable, a route to the internet is unknown", () => {
+  const result = (n, subject) => read(`./golden/path-${n}.verdict.json`).findings.find((f) => f.subject === subject).result;
+  assert.equal(result("passing", "aws_subnet.private"), "reachable");
+  assert.equal(result("noroute", "aws_subnet.private"), "unreachable");
+  assert.equal(result("failing", "aws_subnet.private"), "unknown");
+  assert.equal(result("nat", "aws_subnet.private"), "reachable");
 });

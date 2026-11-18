@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "path:aws_subnet.private:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.private",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "reachable",
+      "evidence": [
+        "subnet:aws_subnet.private",
+        "route-table:aws_route_table.private",
+        "route:aws_route.private_default",
+        "nat-gateway:aws_nat_gateway.main",
+        "subnet:aws_subnet.public",
+        "route-table:aws_route_table.public",
+        "route:aws_route.public_default",
+        "internet-gateway:aws_internet_gateway.main"
+      ]
+    },
+    {
+      "id": "path:aws_subnet.public:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.public",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "unknown",
+      "evidence": [
+        "subnet:aws_subnet.public",
+        "route-table:aws_route_table.public",
+        "route:aws_route.public_default",
+        "internet-gateway:igw-main",
+        "unknown:a public IP for the workload is not modeled"
+      ]
+    }
+  ]
+}
