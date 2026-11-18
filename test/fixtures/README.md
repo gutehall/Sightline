@@ -19,3 +19,11 @@ The Go loader turns each plan into the graph. `test/golden/*.graph.json` are its
 ## CDK
 
 `cdk/passing/` is a checked-in `cdk synth` output: `manifest.json` plus the stack template, with CDK-style hashed logical ids, the `CDKMetadata` resource, and a `BootstrapVersion` parameter. Synth is never run. `TestCDKGivesTheSameFactsAsTheChangeSet` checks it against the CloudFormation passing fixture. Golden graph: `test/golden/cdk-passing.graph.json`.
+
+## Boundary and SCP
+
+- `boundary/plan.json`: the passing plan with a permissions boundary on the app role that allows only `s3:PutObject`. GetObject is denied by the boundary layer.
+- `scp/deny-get-object.json`: an SCP that denies `s3:GetObject`. Loaded with `loader.LoadSCP` and set on the graph's `scp`, it turns the passing fixture into a deny decided by the SCP layer.
+- `passing/scp.json`: an SCP that does not deny the call; the passing fixture still allows.
+
+Evidence entries are `<layer>:<sid or policy address>`, with layers `identity`, `bucket`, `boundary`, `scp`. A role finding with no SCP file carries `scp:not-applied`.

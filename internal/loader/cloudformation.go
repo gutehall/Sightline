@@ -501,6 +501,9 @@ func (c *cfnCtx) ref(name string) string {
 		return "aws"
 	}
 	if k, ok := c.refs[name]; ok {
+		if c.types[name] == "AWS::IAM::ManagedPolicy" {
+			return "arn:aws:iam::" + c.account() + ":policy/" + k // Ref returns the ARN
+		}
 		return k
 	}
 	if d, ok := c.params[name]; ok && d != nil {

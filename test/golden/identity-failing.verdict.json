@@ -9,7 +9,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "implicit-deny"
+        "identity:implicit-deny",
+        "scp:not-applied"
       ]
     },
     {
@@ -20,7 +21,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "allow",
       "evidence": [
-        "ReadData"
+        "identity:ReadData",
+        "scp:not-applied"
       ]
     },
     {
@@ -31,7 +33,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "implicit-deny"
+        "identity:implicit-deny",
+        "scp:not-applied"
       ]
     },
     {
@@ -42,7 +45,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "implicit-deny"
+        "identity:implicit-deny",
+        "scp:not-applied"
       ]
     },
     {
@@ -53,7 +57,7 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "implicit-deny"
+        "bucket:implicit-deny"
       ]
     },
     {
@@ -64,7 +68,7 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "allow",
       "evidence": [
-        "AllowOtherAccount"
+        "bucket:AllowOtherAccount"
       ]
     },
     {
@@ -75,7 +79,7 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "implicit-deny"
+        "bucket:implicit-deny"
       ]
     },
     {
@@ -86,7 +90,7 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "implicit-deny"
+        "bucket:implicit-deny"
       ]
     }
   ]

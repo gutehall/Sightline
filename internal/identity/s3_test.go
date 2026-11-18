@@ -59,11 +59,11 @@ func find(t *testing.T, fs []verdict.Finding, subject, action string) verdict.Fi
 func TestPassingFixtureAllowsGetObjectForTheAppRole(t *testing.T) {
 	fs := eval(t, tf(t, "passing"))
 	f := find(t, fs, appARN, "s3:GetObject")
-	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"ReadData", "AllowApp"}) {
+	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:ReadData", "bucket:AllowApp", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 	for _, a := range []string{"s3:PutObject", "s3:DeleteObject", "s3:ListBucket"} {
-		if f := find(t, fs, appARN, a); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"implicit-deny"}) {
+		if f := find(t, fs, appARN, a); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:implicit-deny", "scp:not-applied"}) {
 			t.Fatalf("%s: %+v", a, f)
 		}
 	}
@@ -76,13 +76,13 @@ func TestPassingFixtureAllowsGetObjectForTheAppRole(t *testing.T) {
 func TestFailingFixtureAllowsGetObjectForTheOtherAccount(t *testing.T) {
 	fs := eval(t, tf(t, "failing"))
 	f := find(t, fs, other, "s3:GetObject")
-	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"AllowOtherAccount"}) {
+	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"bucket:AllowOtherAccount"}) {
 		t.Fatalf("%+v", f)
 	}
 	if f := find(t, fs, other, "s3:PutObject"); f.Result != verdict.Deny {
 		t.Fatalf("%+v", f)
 	}
-	if f := find(t, fs, appARN, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"ReadData"}) {
+	if f := find(t, fs, appARN, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:ReadData", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -145,10 +145,10 @@ func TestExplicitDenyInEitherPolicyDenies(t *testing.T) {
 	bDeny := `{"Sid":"BucketDeny","Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::b/*"}`
 
 	g := world(allow+","+idDeny, bDeny)
-	if f := result(t, g, "s3:DeleteObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"IdDeny"}) {
+	if f := result(t, g, "s3:DeleteObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:IdDeny", "scp:not-applied"}) {
 		t.Fatalf("identity deny: %+v", f)
 	}
-	if f := result(t, g, "s3:PutObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"BucketDeny"}) {
+	if f := result(t, g, "s3:PutObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"bucket:BucketDeny", "scp:not-applied"}) {
 		t.Fatalf("bucket deny: %+v", f)
 	}
 	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow {
@@ -158,14 +158,14 @@ func TestExplicitDenyInEitherPolicyDenies(t *testing.T) {
 
 func TestMissingIdentityAllowDeniesEvenWithBucketAllow(t *testing.T) {
 	g := world("", `{"Sid":"B","Effect":"Allow","Principal":{"AWS":"`+roleARN+`"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"implicit-deny"}) {
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:implicit-deny", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
 
 func TestEvidenceUsesPolicyAddressWhenThereIsNoSid(t *testing.T) {
 	g := world(`{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`, "")
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"aws_iam_role_policy.r"}) {
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:aws_iam_role_policy.r", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -186,14 +186,14 @@ func TestWildcardsAndNotAction(t *testing.T) {
 func TestPartialResourceAndConditionsAreUnknown(t *testing.T) {
 	t.Run("allow scoped to a prefix", func(t *testing.T) {
 		g := world(`{"Sid":"P","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/reports/*"}`, "")
-		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"P"}) {
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"identity:P", "scp:not-applied"}) {
 			t.Fatalf("%+v", f)
 		}
 	})
 	t.Run("deny scoped to a prefix", func(t *testing.T) {
 		g := world(`{"Sid":"A","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"},
 		            {"Sid":"D","Effect":"Deny","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/secret/*"}`, "")
-		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"D"}) {
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"identity:D", "scp:not-applied"}) {
 			t.Fatalf("%+v", f)
 		}
 	})
@@ -213,7 +213,7 @@ func TestPartialResourceAndConditionsAreUnknown(t *testing.T) {
 	t.Run("conditional deny", func(t *testing.T) {
 		g := world(`{"Sid":"A","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`,
 			`{"Sid":"D","Effect":"Deny","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*","Condition":{"StringNotEquals":{"aws:SourceVpce":"vpce-1"}}}`)
-		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"D"}) {
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"bucket:D", "scp:not-applied"}) {
 			t.Fatalf("%+v", f)
 		}
 	})
@@ -228,7 +228,7 @@ func TestPartialResourceAndConditionsAreUnknown(t *testing.T) {
 func TestUnresolvedManagedPolicyAttachmentIsUnknownNotDeny(t *testing.T) {
 	g := world("", "")
 	g.Resources = append(g.Resources, graph.Resource{Address: "att", Type: graph.TypeIAMPolicyAttach, Role: "r", PolicyARN: "arn:aws:iam::aws:policy/AmazonS3FullAccess"})
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"attachment:arn:aws:iam::aws:policy/AmazonS3FullAccess"}) {
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"identity:attachment:arn:aws:iam::aws:policy/AmazonS3FullAccess", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -239,7 +239,7 @@ func TestManagedPolicyInTheGraphIsApplied(t *testing.T) {
 		graph.Resource{Address: "aws_iam_policy.p", Type: graph.TypeIAMPolicy, Name: "p", ARN: "arn:aws:iam::1:policy/p",
 			Policy: doc(`{"Sid":"M","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)},
 		graph.Resource{Address: "att", Type: graph.TypeIAMPolicyAttach, Role: "r", PolicyARN: "arn:aws:iam::1:policy/p"})
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"M"}) {
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:M", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -247,7 +247,7 @@ func TestManagedPolicyInTheGraphIsApplied(t *testing.T) {
 func TestPublicBucketPolicyYieldsAnAnyoneFinding(t *testing.T) {
 	g := world("", `{"Sid":"Public","Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
 	f := find(t, eval(t, g), "*", "s3:GetObject")
-	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"Public"}) {
+	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"bucket:Public"}) {
 		t.Fatalf("%+v", f)
 	}
 	// Everyone includes the role, but the role has no identity allow, so it stays denied.
@@ -267,7 +267,7 @@ func TestDeletedResourcesAreNotPartOfTheState(t *testing.T) {
 func TestAccountRootInBucketPolicyCoversRolesOfThatAccount(t *testing.T) {
 	g := world(`{"Sid":"A","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`,
 		`{"Sid":"D","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::1:root"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"D"}) {
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"bucket:D", "scp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -297,6 +297,201 @@ func TestGoldenVerdicts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v := verdict.New(eval(t, tf(t, name)))
 			path := filepath.Join(golden, "identity-"+name+".verdict.json")
+			got, _ := json.MarshalIndent(v, "", "  ")
+			got = append(got, '\n')
+			if *update {
+				if err := os.WriteFile(path, got, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("verdict differs from %s; rerun with -update if intended", path)
+			}
+		})
+	}
+}
+
+// --- boundary and SCP ---
+
+const allowGet = `{"Sid":"A","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`
+
+func withBoundary(g *graph.Graph, boundaryARN, boundaryStatements string) *graph.Graph {
+	g.Resources[1].PermissionsBoundary = boundaryARN
+	if boundaryStatements != "" {
+		g.Resources = append(g.Resources, graph.Resource{Address: "aws_iam_policy.bd", Type: graph.TypeIAMPolicy, Name: "bd", ARN: boundaryARN, Policy: doc(boundaryStatements)})
+	}
+	return g
+}
+
+func TestBoundaryMustAlsoAllow(t *testing.T) {
+	const arn = "arn:aws:iam::1:policy/bd"
+	t.Run("boundary allows", func(t *testing.T) {
+		g := withBoundary(world(allowGet, ""), arn, `{"Sid":"BA","Effect":"Allow","Action":"s3:*","Resource":"*"}`)
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:A", "boundary:BA", "scp:not-applied"}) {
+			t.Fatalf("%+v", f)
+		}
+	})
+	t.Run("boundary does not allow", func(t *testing.T) {
+		g := withBoundary(world(allowGet, ""), arn, `{"Sid":"BP","Effect":"Allow","Action":"s3:PutObject","Resource":"*"}`)
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"boundary:implicit-deny", "scp:not-applied"}) {
+			t.Fatalf("%+v", f)
+		}
+	})
+	t.Run("boundary denies", func(t *testing.T) {
+		g := withBoundary(world(allowGet, ""), arn, `{"Sid":"BA","Effect":"Allow","Action":"s3:*","Resource":"*"},{"Sid":"BD","Effect":"Deny","Action":"s3:GetObject","Resource":"*"}`)
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"boundary:BD", "scp:not-applied"}) {
+			t.Fatalf("%+v", f)
+		}
+	})
+	t.Run("boundary not in the plan", func(t *testing.T) {
+		g := withBoundary(world(allowGet, ""), arn, "")
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"boundary:unresolved:" + arn, "scp:not-applied"}) {
+			t.Fatalf("%+v", f)
+		}
+	})
+	t.Run("both layers lack an allow", func(t *testing.T) {
+		g := withBoundary(world("", ""), arn, `{"Sid":"BP","Effect":"Allow","Action":"s3:PutObject","Resource":"*"}`)
+		if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:implicit-deny", "boundary:implicit-deny", "scp:not-applied"}) {
+			t.Fatalf("%+v", f)
+		}
+	})
+}
+
+func withSCP(g *graph.Graph, statements string) *graph.Graph {
+	g.SCP = doc(statements)
+	return g
+}
+
+func TestSCPDenyDeniesAndNamesTheLayer(t *testing.T) {
+	g := withSCP(world(allowGet, ""), `{"Sid":"NoGet","Effect":"Deny","Action":"s3:GetObject","Resource":"*"}`)
+	f := result(t, g, "s3:GetObject")
+	if f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"scp:NoGet"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestSCPAppliedMeansNoNotAppliedMarker(t *testing.T) {
+	g := withSCP(world(allowGet, ""), `{"Sid":"NoDeleteBucket","Effect":"Deny","Action":"s3:DeleteBucket","Resource":"*"}`)
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:A"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestSCPAllowListMustAllow(t *testing.T) {
+	g := withSCP(world(allowGet, ""), `{"Sid":"OnlyPut","Effect":"Allow","Action":"s3:PutObject","Resource":"*"}`)
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"scp:implicit-deny"}) {
+		t.Fatalf("%+v", f)
+	}
+	g = withSCP(world(allowGet, ""), `{"Sid":"AllS3","Effect":"Allow","Action":"s3:*","Resource":"*"}`)
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:A", "scp:AllS3"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestConditionalSCPDenyIsUnknown(t *testing.T) {
+	g := withSCP(world(allowGet, ""), `{"Sid":"Region","Effect":"Deny","Action":"*","Resource":"*","Condition":{"StringNotEquals":{"aws:RequestedRegion":"eu-north-1"}}}`)
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown || !reflect.DeepEqual(f.Evidence, []string{"scp:Region"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestSCPDoesNotApplyToExternalPrincipals(t *testing.T) {
+	g := withSCP(world("", `{"Sid":"X","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::2:root"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`),
+		`{"Sid":"NoGet","Effect":"Deny","Action":"s3:GetObject","Resource":"*"}`)
+	if f := find(t, eval(t, g), "arn:aws:iam::2:root", "s3:GetObject"); f.Result != verdict.Allow {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func fixtureGraph(t *testing.T, dir string) *graph.Graph {
+	t.Helper()
+	g, _, err := loader.LoadTerraformPlan(filepath.Join(fixtures, dir, "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestFixtureSCPThatDeniesGetObjectTurnsPassingIntoADeny(t *testing.T) {
+	g := fixtureGraph(t, "passing")
+	scp, _, err := loader.LoadSCP(filepath.Join(fixtures, "scp", "deny-get-object.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SCP = scp
+	f := find(t, eval(t, g), appARN, "s3:GetObject")
+	if f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"scp:DenyGetObject"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestPassingFixtureWithItsOwnSCPStillAllows(t *testing.T) {
+	g := fixtureGraph(t, "passing")
+	scp, _, err := loader.LoadSCP(filepath.Join(fixtures, "passing", "scp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SCP = scp
+	f := find(t, eval(t, g), appARN, "s3:GetObject")
+	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"identity:ReadData", "bucket:AllowApp"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestBoundaryFixtureDeniesGetObject(t *testing.T) {
+	fs := eval(t, fixtureGraph(t, "boundary"))
+	f := find(t, fs, appARN, "s3:GetObject")
+	if f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"boundary:implicit-deny", "scp:not-applied"}) {
+		t.Fatalf("%+v", f)
+	}
+	// PutObject is allowed by the boundary but the role has no identity allow for it.
+	if f := find(t, fs, appARN, "s3:PutObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:implicit-deny", "scp:not-applied"}) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestEveryRoleFindingSaysWhetherTheSCPWasApplied(t *testing.T) {
+	for _, withSCPFile := range []bool{false, true} {
+		g := fixtureGraph(t, "passing")
+		if withSCPFile {
+			g.SCP = doc(`{"Sid":"S","Effect":"Deny","Action":"ec2:*","Resource":"*"}`)
+		}
+		for _, f := range eval(t, g) {
+			has := false
+			for _, e := range f.Evidence {
+				if e == "scp:not-applied" {
+					has = true
+				}
+			}
+			if has == withSCPFile {
+				t.Fatalf("scp file=%v but evidence %v", withSCPFile, f.Evidence)
+			}
+		}
+	}
+}
+
+func TestGoldenVerdictsWithBoundaryAndSCP(t *testing.T) {
+	cases := map[string]func(t *testing.T) *graph.Graph{
+		"identity-passing-scp-deny": func(t *testing.T) *graph.Graph {
+			g := fixtureGraph(t, "passing")
+			scp, _, err := loader.LoadSCP(filepath.Join(fixtures, "scp", "deny-get-object.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.SCP = scp
+			return g
+		},
+		"identity-boundary": func(t *testing.T) *graph.Graph { return fixtureGraph(t, "boundary") },
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			v := verdict.New(eval(t, build(t)))
+			path := filepath.Join(golden, name+".verdict.json")
 			got, _ := json.MarshalIndent(v, "", "  ")
 			got = append(got, '\n')
 			if *update {
