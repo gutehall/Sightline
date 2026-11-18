@@ -1,4 +1,4 @@
-// Test-only stand-in for the Terraform loader (DM3-887). Handles only the fields the
+// Test-only stand-in for the Terraform loader. Handles only the fields the
 // fixtures use. Replace with the real loader when it exists.
 import { readFileSync } from "node:fs";
 

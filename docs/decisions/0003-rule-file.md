@@ -1,4 +1,4 @@
-# 0003 — Architect rule file (DM3-882)
+# 0003 — Architect rule file
 
 Status: decided
 
@@ -26,5 +26,5 @@ The architect's rules are the product the engineer runs in CI. A shell command p
 
 ## Consequences
 
-- The rule schema (DM3-885) and the rules issue use these four kinds.
+- The rule schema and the rules issue use these four kinds.
 - A different rule language requires updating both issues before they leave Backlog.
