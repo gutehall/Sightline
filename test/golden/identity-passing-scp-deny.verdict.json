@@ -9,7 +9,9 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "identity:implicit-deny"
+        "identity:implicit-deny",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -20,7 +22,9 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "scp:DenyGetObject"
+        "scp:DenyGetObject",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -31,7 +35,9 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "identity:implicit-deny"
+        "identity:implicit-deny",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -42,7 +48,9 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "identity:implicit-deny"
+        "identity:implicit-deny",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     }
   ]

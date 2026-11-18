@@ -109,7 +109,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		rep.Dropped = append(rep.Dropped, srep.Dropped...)
 	}
 
-	idf, err := identity.EvaluateS3(g)
+	idf, err := identity.Evaluate(g, identity.Options{})
 	if err != nil {
 		return fail(stderr, err)
 	}

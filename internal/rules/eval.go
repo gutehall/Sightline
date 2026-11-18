@@ -324,23 +324,28 @@ func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies
 	return denies, unknowns
 }
 
-// ---- allow_principal_action: one finding per matching bucket ----
+// ---- allow_principal_action: one finding per matching resource ----
 
-// principalAction: for each matching bucket, any principal outside the allowed pattern that has
-// an allow for the action denies; one the review could not decide is unknown.
+// principalAction: for each resource the action is for (a bucket, key, secret, or table) whose name
+// matches, any principal outside the allowed pattern that has an allow for the action denies; one the
+// review could not decide is unknown. A key matches by its alias or its id.
 func (e *evaluator) principalAction(r Rule) []verdict.Finding {
-	if !inActions(r.Action) {
-		// The action is valid in the rule file but the engine does not evaluate it yet. A rule that
+	pattern := firstNonEmpty(r.Resource, r.Bucket)
+	kind := identity.KindOfAction(r.Action)
+	if !inActions(r.Action) || kind == "" {
+		// The action is valid in the rule file but the engine does not evaluate it. A rule that
 		// produces no finding would pass silently, so it is unknown, which fails.
-		name := firstNonEmpty(r.Resource, r.Bucket)
-		return []verdict.Finding{ruleFinding(r, r.Principal, r.Action, name, verdict.Unknown, "action-not-evaluated:"+r.Action)}
+		return []verdict.Finding{ruleFinding(r, r.Principal, r.Action, pattern, verdict.Unknown, "action-not-evaluated:"+r.Action)}
 	}
 	var out []verdict.Finding
-	for _, b := range e.matching(firstNonEmpty(r.Bucket, r.Resource)) {
+	for _, t := range identity.Targets(e.g) {
+		if t.Kind != kind || !matchesAny(pattern, t.Names) {
+			continue
+		}
 		var denies, unknowns []string
 		considered := 0
 		for _, f := range e.findings {
-			if f.Kind != verdict.KindIdentity || f.Resource != b.arn || f.Action != r.Action {
+			if f.Kind != verdict.KindIdentity || f.Resource != t.Ref || f.Action != r.Action {
 				continue
 			}
 			considered++
@@ -357,16 +362,23 @@ func (e *evaluator) principalAction(r Rule) []verdict.Finding {
 		subject, action := r.Principal, r.Action
 		switch {
 		case len(denies) > 0:
-			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Deny, denies...))
+			out = append(out, ruleFinding(r, subject, action, t.Ref, verdict.Deny, denies...))
 		case len(unknowns) > 0:
-			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Unknown, unknowns...))
-		case !inActions(r.Action):
-			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Unknown, "action-not-evaluated:"+r.Action))
+			out = append(out, ruleFinding(r, subject, action, t.Ref, verdict.Unknown, unknowns...))
 		default:
-			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Allow, fmt.Sprintf("%d principal(s) considered; none outside the pattern is allowed", considered)))
+			out = append(out, ruleFinding(r, subject, action, t.Ref, verdict.Allow, fmt.Sprintf("%d principal(s) considered; none outside the pattern is allowed", considered)))
 		}
 	}
 	return out
+}
+
+func matchesAny(pattern string, names []string) bool {
+	for _, n := range names {
+		if matchPattern(pattern, n) {
+			return true
+		}
+	}
+	return false
 }
 
 func firstNonEmpty(vs ...string) string {
@@ -379,9 +391,11 @@ func firstNonEmpty(vs ...string) string {
 }
 
 func inActions(a string) bool {
-	for _, x := range identity.S3Actions {
-		if x == a {
-			return true
+	for _, kind := range []string{identity.KindBucket, identity.KindKey, identity.KindSecret, identity.KindTable} {
+		for _, x := range identity.ActionsFor(kind) {
+			if x == a {
+				return true
+			}
 		}
 	}
 	return false

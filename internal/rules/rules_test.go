@@ -113,7 +113,7 @@ func tf(t *testing.T, name string) *graph.Graph {
 
 func judge(t *testing.T, g *graph.Graph, rs []Rule) []verdict.Finding {
 	t.Helper()
-	idf, err := identity.EvaluateS3(g)
+	idf, err := identity.Evaluate(g, identity.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestChangeSetAndCDKPassTheSameRules(t *testing.T) {
 
 func TestApplyDoesNotChangeItsInput(t *testing.T) {
 	g := tf(t, "failing")
-	idf, _ := identity.EvaluateS3(g)
+	idf, _ := identity.Evaluate(g, identity.Options{})
 	before, _ := json.Marshal(idf)
 	Apply(fixtureRules(t), g, idf)
 	after, _ := json.Marshal(idf)
@@ -440,7 +440,7 @@ func TestGoldenRuleVerdicts(t *testing.T) {
 	for _, name := range []string{"passing", "failing"} {
 		t.Run(name, func(t *testing.T) {
 			g := tf(t, name)
-			idfs, _ := identity.EvaluateS3(g)
+			idfs, _ := identity.Evaluate(g, identity.Options{})
 			all := append(idfs, path.EvaluateS3Reach(g)...)
 			v := verdict.New(append(all, Apply(fixtureRules(t), g, all)...))
 			p := filepath.Join(golden, "rules-"+name+".verdict.json")
@@ -487,12 +487,63 @@ func TestRuleFileCanNameTheV2Actions(t *testing.T) {
 	}
 }
 
-func TestARuleForAnActionTheEngineDoesNotEvaluateYetIsUnknownNotSilent(t *testing.T) {
-	g := &graph.Graph{Resources: []graph.Resource{{Address: "b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"}}}
-	rs := []Rule{{ID: "k", Kind: KindAllowPrincipalOn, Principal: "p", Action: "kms:Decrypt", Resource: "k*"}}
-	fs := Apply(rs, g, nil)
-	if len(fs) != 1 || fs[0].Result != verdict.Unknown || fs[0].RuleID != "k" || Passed(fs[0]) {
-		t.Fatalf("%+v", fs)
+func TestARuleForADataActionJudgesTheMatchingKeySecretOrTable(t *testing.T) {
+	v2Rules := func() []Rule {
+		rs, err := Load(filepath.Join(fixtures, "rules", "architect-v2.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rs
+	}
+	v2TF := func(shape string) *graph.Graph {
+		g, _, err := loader.LoadTerraformPlan(filepath.Join(fixtures, "v2", shape, "plan.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	pass := byRule(judge(t, v2TF("passing"), v2Rules()))
+	for id, f := range pass {
+		if f.Result != verdict.Allow {
+			t.Errorf("passing: rule %s = %s (%v)", id, f.Result, f.Evidence)
+		}
+	}
+	for _, id := range []string{"app-decrypts", "app-reads-secret", "app-reads-orders"} {
+		if _, ok := pass[id]; !ok {
+			t.Errorf("passing: no finding for rule %s", id)
+		}
+	}
+	fail := byRule(judge(t, v2TF("failing"), v2Rules()))
+	for _, id := range []string{"app-decrypts", "app-reads-secret", "app-reads-orders", "no-public-data", "no-cross-account", "app-reads"} {
+		f := fail[id]
+		if f.Result != verdict.Deny || f.RuleID != id {
+			t.Errorf("failing: rule %s = %+v", id, f)
+		}
+	}
+	// The key is found by its alias, and the finding names the principal that broke the rule.
+	if f := fail["app-decrypts"]; !strings.Contains(strings.Join(f.Evidence, " "), "arn:aws:iam::222222222222:root") || !strings.HasPrefix(f.Resource, "arn:aws:kms:") {
+		t.Errorf("%+v", f)
+	}
+}
+
+func TestAKeyIsMatchedByAliasOrId(t *testing.T) {
+	g, _, err := loader.LoadTerraformPlan(filepath.Join(fixtures, "v2", "passing", "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := "arn:aws:iam::111111111111:role/app"
+	for _, pattern := range []string{"alias/app-data", "alias/app-*", "1234abcd-12ab-34cd-56ef-1234567890ab", "1234abcd*"} {
+		fs := judge(t, g, []Rule{{ID: "k", Kind: KindAllowPrincipalOn, Principal: app, Action: "kms:Decrypt", Resource: pattern}})
+		if len(fs) != 1 || fs[0].Result != verdict.Allow {
+			t.Errorf("%s: %+v", pattern, fs)
+		}
+	}
+	if fs := judge(t, g, []Rule{{ID: "k", Kind: KindAllowPrincipalOn, Principal: app, Action: "kms:Decrypt", Resource: "alias/other"}}); len(fs) != 0 {
+		t.Errorf("a rule naming no resource in the plan produced %+v", fs)
+	}
+	// A kms rule does not match a bucket or a table of the same name.
+	if fs := judge(t, g, []Rule{{ID: "k", Kind: KindAllowPrincipalOn, Principal: app, Action: "kms:Decrypt", Resource: "orders"}}); len(fs) != 0 {
+		t.Errorf("%+v", fs)
 	}
 }
 

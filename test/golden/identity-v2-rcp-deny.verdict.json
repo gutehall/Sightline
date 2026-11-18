@@ -1,0 +1,317 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "identity:*:secretsmanager:GetSecretValue:app/db",
+      "kind": "identity",
+      "subject": "*",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-AbCdEf",
+      "result": "deny",
+      "evidence": [
+        "rcp:DenyDataPlane"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:DeleteItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:DeleteItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:GetItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:GetItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "rcp:DenyDataPlane",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:PutItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:PutItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:Query:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:Query",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:Scan:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:Scan",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:kms:Decrypt:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:Decrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "rcp:DenyDataPlane",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:kms:Encrypt:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:Encrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:kms:GenerateDataKey:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:GenerateDataKey",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:DeleteObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:DeleteObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:GetObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "allow",
+      "evidence": [
+        "identity:ReadData",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:ListBucket:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:ListBucket",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:PutObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:secretsmanager:GetSecretValue:app/db",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-AbCdEf",
+      "result": "deny",
+      "evidence": [
+        "rcp:DenyDataPlane",
+        "scp:not-applied",
+        "session:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:dynamodb:DeleteItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "dynamodb:DeleteItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "table:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:dynamodb:GetItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "dynamodb:GetItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "rcp:DenyDataPlane"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:dynamodb:PutItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "dynamodb:PutItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "table:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:dynamodb:Query:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "dynamodb:Query",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "table:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:dynamodb:Scan:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "dynamodb:Scan",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "table:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:kms:Decrypt:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "kms:Decrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "rcp:DenyDataPlane"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:kms:Encrypt:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "kms:Encrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "key:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:kms:GenerateDataKey:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "kms:GenerateDataKey",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "key:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:s3:DeleteObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "s3:DeleteObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "bucket:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:s3:GetObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "allow",
+      "evidence": [
+        "bucket:AllowOtherAccount"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:s3:ListBucket:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "s3:ListBucket",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "bucket:implicit-deny"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::222222222222:root:s3:PutObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::222222222222:root",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "bucket:implicit-deny"
+      ]
+    }
+  ]
+}

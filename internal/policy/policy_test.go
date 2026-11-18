@@ -44,6 +44,14 @@ func TestResourceRelation(t *testing.T) {
 		{"arn:aws:s3:::b", "arn:aws:s3:::b", Yes},
 		{"arn:aws:s3:::b/*", "arn:aws:s3:::b", No},
 		{"${unresolved:Fn::If}", objs, Maybe},
+		// A family with wildcards of its own (an ARN the plan does not give).
+		{"arn:aws:secretsmanager:*:*:secret:app/db-*", "arn:aws:secretsmanager:*:*:secret:app/db-*", Yes},
+		{"arn:aws:secretsmanager:*:*:secret:*", "arn:aws:secretsmanager:*:*:secret:app/db-*", Yes},
+		{"arn:aws:secretsmanager:eu-north-1:1:secret:app/db-*", "arn:aws:secretsmanager:*:*:secret:app/db-*", Maybe},
+		{"arn:aws:secretsmanager:eu-north-1:1:secret:app/db-AbCdEf", "arn:aws:secretsmanager:*:*:secret:app/db-*", Maybe},
+		// Conservative: the literal prefixes before the first wildcard are the same, so overlap cannot be ruled out.
+		{"arn:aws:secretsmanager:*:*:secret:app/other-*", "arn:aws:secretsmanager:*:*:secret:app/db-*", Maybe},
+		{"arn:aws:secretsmanager:*:*:secret:app/db-?", "arn:aws:secretsmanager:*:*:secret:app/db-*", Maybe},
 	} {
 		if got := relation(c.pattern, c.q); got != c.want {
 			t.Errorf("relation(%q, %q) = %v, want %v", c.pattern, c.q, got, c.want)
@@ -101,5 +109,27 @@ func TestConditionDowngradesYesToMaybe(t *testing.T) {
 	}
 	if got := s.Applies(Yes, No); got != No {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestPrincipalDirectNamesTheRoleItselfNotTheAccountRoot(t *testing.T) {
+	role := "arn:aws:iam::1:role/r"
+	for name, c := range map[string]struct {
+		st   Statement
+		want Match
+	}{
+		"anyone":               {Statement{AnyPrincipal: true}, Yes},
+		"exact":                {Statement{AWS: []string{role}}, Yes},
+		"star in the AWS list": {Statement{AWS: []string{"*"}}, Yes},
+		"wildcard":             {Statement{AWS: []string{"arn:aws:iam::1:role/*"}}, Yes},
+		"account root":         {Statement{AWS: []string{"arn:aws:iam::1:root"}}, No},
+		"bare account":         {Statement{AWS: []string{"1"}}, No},
+		"another role":         {Statement{AWS: []string{"arn:aws:iam::1:role/other"}}, No},
+		"not principal":        {Statement{NotPrincipal: true}, Maybe},
+		"placeholder":          {Statement{AWS: []string{"arn:aws:iam::${AWS::AccountId}:role/r"}}, Maybe},
+	} {
+		if got := c.st.PrincipalDirect(role); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
 	}
 }

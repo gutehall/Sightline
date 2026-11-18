@@ -71,3 +71,11 @@ Golden verdicts are `test/golden/path-*.verdict.json`.
 Every key, secret, and table carries the AWS documentation example access key as a tag so the loader has secret-shaped values to drop. It is not a real credential. The files were generated once and are checked in; nothing is generated or fetched at test time.
 
 Golden graphs for these are `test/golden/v2-*.graph.json` (Terraform), `v2-cfn-*` (change set plus template, loaded with account `111111111111` and region `eu-north-1`), and `v2-cdk-*`. The loader tests check that the three inputs give the same graph facts for each shape.
+
+### Session policy and resource control policy files
+
+- `session/deny-data.json`: a session policy that denies `kms:Decrypt`, `secretsmanager:GetSecretValue`, and `dynamodb:GetItem`. It has no Allow, so a session policy that must also allow denies the rest.
+- `session/allow-data.json`: a session policy that allows the data actions and `s3:GetObject`.
+- `rcp/deny-data.json`: a resource control policy that denies the same three actions for any principal. It denies outsiders as well as roles, since an RCP is a resource perimeter.
+
+They are read with `loader.LoadSessionPolicy` and `loader.LoadResourceControlPolicy`, passed to the identity engine as options, and never fetched.

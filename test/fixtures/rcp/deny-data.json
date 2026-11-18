@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyDataPlane",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["kms:Decrypt", "secretsmanager:GetSecretValue", "dynamodb:GetItem"],
+      "Resource": "*"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/gutehall/Sightline/internal/graph"
 )
@@ -39,4 +40,27 @@ func ParseSCP(data []byte) (graph.RawPolicy, *Report, error) {
 		return nil, nil, err
 	}
 	return out, rep, nil
+}
+
+// LoadSessionPolicy reads a session policy from a local file the user passes. It is read like the
+// SCP: never fetched, secret-shaped values dropped, and a file with no Statement is an invalid plan.
+func LoadSessionPolicy(path string) (graph.RawPolicy, *Report, error) {
+	return loadPolicyFile(path, "session policy file")
+}
+
+// LoadResourceControlPolicy reads a resource control policy from a local file the user passes.
+func LoadResourceControlPolicy(path string) (graph.RawPolicy, *Report, error) {
+	return loadPolicyFile(path, "resource control policy file")
+}
+
+func loadPolicyFile(path, what string) (graph.RawPolicy, *Report, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, rep, err := ParseSCP(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %s: %s", ErrInvalidPlan, what, strings.TrimPrefix(err.Error(), ErrInvalidPlan.Error()+": SCP file: "))
+	}
+	return raw, rep, nil
 }
