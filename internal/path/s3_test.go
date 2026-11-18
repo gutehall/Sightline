@@ -284,7 +284,7 @@ func TestGoldenVerdicts(t *testing.T) {
 	for _, name := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress"} {
 		t.Run(name, func(t *testing.T) {
 			v := verdict.New(EvaluateS3Reach(tf(t, name)))
-			path := filepath.Join(golden, "path-"+name+".verdict.json")
+			path := filepath.Join(golden, "path-"+strings.ReplaceAll(name, "/", "-")+".verdict.json")
 			got, _ := json.MarshalIndent(v, "", "  ")
 			got = append(got, '\n')
 			if *update {
@@ -317,7 +317,7 @@ func hasEvidence(f verdict.Finding, sub string) bool {
 
 func TestNetworkACLMakesTheReachablePathUnknownAndNamesTheACL(t *testing.T) {
 	f := one(t, tf(t, "nacl"), "aws_subnet.private")
-	if f.Result != verdict.Unknown || !hasEvidence(f, "unknown:network ACL aws_network_acl.private is not modeled") {
+	if f.Result != verdict.Unknown || !hasEvidence(f, "unknown:network ACL aws_network_acl.private does not state the egress direction") {
 		t.Fatalf("%+v", f)
 	}
 	// The hops that were walked are still listed, so the reviewer sees the path that is unproved.
@@ -933,6 +933,244 @@ func TestV1FixturesWithNeitherKeepTheirVerdicts(t *testing.T) {
 		}
 		if f := one(t, g, subject); f.Result != want {
 			t.Errorf("%s: %+v, want %s", name, f, want)
+		}
+	}
+}
+
+// --- network ACLs ---
+
+func ent(n int, dir, action, proto, cidr string, from, to int) graph.ACLEntry {
+	e := graph.ACLEntry{RuleNumber: intp(n), Direction: dir, Action: action, Protocol: proto, CIDRBlock: cidr}
+	if proto == "tcp" || proto == "udp" {
+		e.FromPort, e.ToPort = intp(from), intp(to)
+	}
+	return e
+}
+
+var (
+	outAllow = ent(100, "egress", "allow", "tcp", "0.0.0.0/0", 443, 443)
+	inAllow  = ent(100, "ingress", "allow", "tcp", "0.0.0.0/0", 1024, 65535)
+)
+
+// aclWorld is a subnet that reaches S3 through a gateway endpoint route, with one ACL on it.
+func aclWorld(entries []graph.ACLEntry, stated ...string) *graph.Graph {
+	return &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "app", Type: graph.TypeSubnet, ID: "s-app", RouteTable: "rt"},
+		{Address: "rt", Type: graph.TypeRouteTable, ID: "rt"},
+		endpoint("ep", "vpce-s3", "com.amazonaws.eu-north-1.s3", ""),
+		route("r", "rt", "pl", graph.TargetGatewayEndpoint, "vpce-s3"),
+		{Address: "acl", Type: graph.TypeNetworkACL, ID: "acl-1", Subnets: []string{"s-app"}, Entries: entries, StatedDirections: stated},
+	}}
+}
+
+func bothStated(entries ...graph.ACLEntry) *graph.Graph {
+	return aclWorld(entries, "egress", "ingress")
+}
+
+func TestFullyStatedACLFixturesDecideThePath(t *testing.T) {
+	allow := one(t, tf(t, "v2/acl-allow"), "aws_subnet.private")
+	if allow.Result != verdict.Reachable || !hasEvidence(allow, "network-acl:aws_network_acl.private (egress rule 100 allow)") || !hasEvidence(allow, "network-acl:aws_network_acl.private (ingress rule 100 allow)") {
+		t.Fatalf("%+v", allow)
+	}
+	deny := one(t, tf(t, "v2/acl-deny"), "aws_subnet.private")
+	if deny.Result != verdict.Unreachable || !hasEvidence(deny, "network-acl:aws_network_acl.private (egress rule 90 deny)") ||
+		!hasEvidence(deny, "blocked:network ACL aws_network_acl.private does not allow outbound TCP 443 to S3") {
+		t.Fatalf("%+v", deny)
+	}
+	partial := one(t, tf(t, "v2/acl-partial"), "aws_subnet.private")
+	if partial.Result != verdict.Unknown || !hasEvidence(partial, "does not state the ingress direction") {
+		t.Fatalf("%+v", partial)
+	}
+}
+
+func TestACLDecidesFirstMatchByRuleNumberInBothDirections(t *testing.T) {
+	for name, c := range map[string]struct {
+		g    *graph.Graph
+		want string
+		ev   string
+	}{
+		"allow both":                            {bothStated(outAllow, inAllow), verdict.Reachable, ""},
+		"outbound stated empty is deny-all":     {bothStated(inAllow), verdict.Unreachable, "egress implicit deny"},
+		"inbound stated empty blocks the reply": {bothStated(outAllow), verdict.Unreachable, "does not allow the reply"},
+		"a deny with a lower number wins":       {bothStated(ent(90, "egress", "deny", "tcp", "0.0.0.0/0", 443, 443), outAllow, inAllow), verdict.Unreachable, "egress rule 90 deny"},
+		"an allow with a lower number wins":     {bothStated(ent(90, "egress", "allow", "tcp", "0.0.0.0/0", 443, 443), ent(100, "egress", "deny", "tcp", "0.0.0.0/0", 443, 443), inAllow), verdict.Reachable, "egress rule 90 allow"},
+		"entries listed out of order":           {bothStated(outAllow, ent(90, "egress", "deny", "tcp", "0.0.0.0/0", 443, 443), inAllow), verdict.Unreachable, "egress rule 90 deny"},
+		"inbound deny before the allow":         {bothStated(outAllow, ent(50, "ingress", "deny", "tcp", "0.0.0.0/0", 1024, 65535), inAllow), verdict.Unreachable, "ingress rule 50 deny"},
+		"all protocols and ports":               {bothStated(ent(100, "egress", "allow", "-1", "0.0.0.0/0", 0, 0), ent(100, "ingress", "allow", "-1", "0.0.0.0/0", 0, 0)), verdict.Reachable, ""},
+		"a port range that contains 443":        {bothStated(ent(100, "egress", "allow", "tcp", "0.0.0.0/0", 400, 500), ent(100, "ingress", "allow", "tcp", "0.0.0.0/0", 0, 65535)), verdict.Reachable, ""},
+		"udp entries do not match TCP":          {bothStated(ent(100, "egress", "allow", "udp", "0.0.0.0/0", 443, 443), inAllow), verdict.Unreachable, "egress implicit deny"},
+		"another port does not match":           {bothStated(ent(100, "egress", "allow", "tcp", "0.0.0.0/0", 80, 80), inAllow), verdict.Unreachable, "egress implicit deny"},
+		"IPv6 entries do not match IPv4 S3":     {bothStated(graph.ACLEntry{RuleNumber: intp(100), Direction: "egress", Action: "allow", Protocol: "tcp", IPv6CIDR: "::/0", FromPort: intp(443), ToPort: intp(443)}, inAllow), verdict.Unreachable, "egress implicit deny"},
+		"private ranges cannot contain S3":      {bothStated(ent(50, "egress", "deny", "tcp", "10.0.0.0/8", 443, 443), outAllow, inAllow), verdict.Reachable, "egress rule 100 allow"},
+	} {
+		f := one(t, c.g, "app")
+		if f.Result != c.want || (c.ev != "" && !hasEvidence(f, c.ev)) {
+			t.Errorf("%s: %+v, want %s with %q", name, f, c.want, c.ev)
+		}
+	}
+}
+
+func TestACLThePlanDoesNotFullyStateIsUnknown(t *testing.T) {
+	partialEntry := graph.ACLEntry{Direction: "egress", Partial: true}
+	for name, c := range map[string]struct {
+		g  *graph.Graph
+		ev string
+	}{
+		"outbound not stated":                 {aclWorld([]graph.ACLEntry{inAllow}, "ingress"), "does not state the egress direction"},
+		"inbound not stated":                  {aclWorld([]graph.ACLEntry{outAllow}, "egress"), "does not state the ingress direction"},
+		"no direction stated":                 {aclWorld(nil), "does not state the egress direction"},
+		"a partial entry":                     {bothStated(outAllow, inAllow, partialEntry), "that the plan does not fully state"},
+		"a partial entry with a number":       {bothStated(outAllow, inAllow, graph.ACLEntry{RuleNumber: intp(50), Direction: "egress", Partial: true}), "egress rule 50"},
+		"partial port coverage decides first": {bothStated(outAllow, ent(50, "ingress", "allow", "tcp", "0.0.0.0/0", 32768, 60999), inAllow), "cannot be matched"},
+		"a public CIDR that may cover S3":     {bothStated(ent(100, "egress", "allow", "tcp", "52.0.0.0/8", 443, 443), inAllow), "cannot be matched"},
+		"a public deny before the allow":      {bothStated(ent(50, "egress", "deny", "tcp", "52.0.0.0/8", 443, 443), outAllow, inAllow), "cannot be matched"},
+		"an unparsable CIDR":                  {bothStated(ent(100, "egress", "allow", "tcp", "not-a-cidr", 443, 443), inAllow), "cannot be matched"},
+	} {
+		f := one(t, c.g, "app")
+		if f.Result != verdict.Unknown || !hasEvidence(f, c.ev) {
+			t.Errorf("%s: %+v, want unknown with %q", name, f, c.ev)
+		}
+	}
+}
+
+func TestMissingAssociationIsUnknown(t *testing.T) {
+	g := bothStated(outAllow, inAllow)
+	set(g, "acl", func(r *graph.Resource) { r.Subnets = []string{"s-other"} })
+	f := one(t, g, "app")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "is not associated with a network ACL in the plan") {
+		t.Fatalf("%+v", f)
+	}
+	// The ACL may be named by the subnet's address as well as its id.
+	set(g, "acl", func(r *graph.Resource) { r.Subnets = []string{"app"} })
+	if f := one(t, g, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestANATPathCrossesBothSubnetsACLs(t *testing.T) {
+	nat := func(natACL []graph.ACLEntry, natStated []string) *graph.Graph {
+		return &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+			subnet("priv", "sp", "rp"), subnet("pub", "sb", "rb"), table("rp", "rp"), table("rb", "rb"),
+			{Address: "nat", Type: graph.TypeNATGateway, ID: "nat-1", Subnet: "sb"},
+			{Address: "igw", Type: graph.TypeInternetGateway, ID: "igw-1"},
+			route("rd", "rp", "0.0.0.0/0", graph.TargetNATGateway, "nat-1"),
+			route("ri", "rb", "0.0.0.0/0", graph.TargetInternetGateway, "igw-1"),
+			{Address: "acl-priv", Type: graph.TypeNetworkACL, ID: "acl-p", Subnets: []string{"sp"}, Entries: []graph.ACLEntry{outAllow, inAllow}, StatedDirections: []string{"egress", "ingress"}},
+			{Address: "acl-pub", Type: graph.TypeNetworkACL, ID: "acl-b", Subnets: []string{"sb"}, Entries: natACL, StatedDirections: natStated},
+		}}
+	}
+	if f := one(t, nat([]graph.ACLEntry{outAllow, inAllow}, []string{"egress", "ingress"}), "priv"); f.Result != verdict.Reachable ||
+		!hasEvidence(f, "network-acl:acl-priv (egress rule 100 allow)") || !hasEvidence(f, "network-acl:acl-pub (egress rule 100 allow)") {
+		t.Fatalf("both ACLs allow: %+v", f)
+	}
+	if f := one(t, nat([]graph.ACLEntry{inAllow}, []string{"egress", "ingress"}), "priv"); f.Result != verdict.Unreachable || !hasEvidence(f, "blocked:network ACL acl-pub") {
+		t.Fatalf("the NAT subnet's ACL denies: %+v", f)
+	}
+	if f := one(t, nat(nil, nil), "priv"); f.Result != verdict.Unknown {
+		t.Fatalf("the NAT subnet's ACL is not stated: %+v", f)
+	}
+	// A block on one subnet beats an unknown on the other.
+	g := nat([]graph.ACLEntry{inAllow}, []string{"ingress"})
+	set(g, "acl-priv", func(r *graph.Resource) {
+		r.Entries = []graph.ACLEntry{inAllow}
+		r.StatedDirections = []string{"egress", "ingress"}
+	})
+	if f := one(t, g, "priv"); f.Result != verdict.Unreachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestTransitGatewayAndInterfaceEndpointPathsStayUnknownWhenThePlanHasAnACL(t *testing.T) {
+	g := tgwWorld(nil)
+	if f := one(t, g, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("without an ACL: %+v", f)
+	}
+	g.Resources = append(g.Resources, graph.Resource{Address: "acl", Type: graph.TypeNetworkACL, ID: "acl-1", Subnets: []string{"s-app"}, Entries: []graph.ACLEntry{outAllow, inAllow}, StatedDirections: []string{"egress", "ingress"}})
+	if f := one(t, g, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "not evaluated on a Transit Gateway path") {
+		t.Fatalf("transit gateway: %+v", f)
+	}
+	i := ifaceWorld(nil)
+	if f := one(t, i, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("without an ACL: %+v", f)
+	}
+	i.Resources = append(i.Resources, graph.Resource{Address: "acl", Type: graph.TypeNetworkACL, ID: "acl-1", Subnets: []string{"s-app"}, Entries: []graph.ACLEntry{outAllow, inAllow}, StatedDirections: []string{"egress", "ingress"}})
+	if f := one(t, i, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "not evaluated on an interface endpoint path") {
+		t.Fatalf("interface endpoint: %+v", f)
+	}
+}
+
+func TestAFullyStatedACLDoesNotRescueAnUnreachableOrUnknownPath(t *testing.T) {
+	g := bothStated(outAllow, inAllow)
+	drop(g, "r") // no route to S3
+	if f := one(t, g, "app"); f.Result != verdict.Unreachable {
+		t.Fatalf("%+v", f)
+	}
+	g = bothStated(outAllow, inAllow)
+	set(g, "ep", func(r *graph.Resource) {
+		r.Policy = json.RawMessage(`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}`)
+	})
+	if f := one(t, g, "app"); f.Result != verdict.Unknown {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestAPlanWithNoACLKeepsTheV1Verdict(t *testing.T) {
+	g := bothStated(outAllow, inAllow)
+	drop(g, "acl")
+	if f := one(t, g, "app"); f.Result != verdict.Reachable || hasEvidence(f, "network-acl") {
+		t.Fatalf("%+v", f)
+	}
+	// A deleted ACL is not part of the plan's state.
+	g = bothStated(ent(100, "egress", "deny", "tcp", "0.0.0.0/0", 443, 443))
+	set(g, "acl", func(r *graph.Resource) { r.Change = "delete" })
+	if f := one(t, g, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestAnACLResourceTheModelDoesNotReadKeepsTheV1RuleEvenBesideAModeledOne(t *testing.T) {
+	g := bothStated(outAllow, inAllow)
+	g.Skipped = []graph.Skipped{{Address: "aws_default_network_acl.d", Type: "aws_default_network_acl"}}
+	f := one(t, g, "app")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "unknown:network ACL aws_default_network_acl.d is not modeled") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestACLUnknownIsNeverStoredAsReachable(t *testing.T) {
+	var gs []*graph.Graph
+	for _, n := range []string{"v2/acl-allow", "v2/acl-deny", "v2/acl-partial", "nacl", "v2/passing"} {
+		gs = append(gs, tf(t, n))
+	}
+	for _, e := range [][]graph.ACLEntry{nil, {outAllow}, {outAllow, inAllow}, {ent(100, "egress", "allow", "tcp", "52.0.0.0/8", 443, 443), inAllow}} {
+		gs = append(gs, bothStated(e...), aclWorld(e, "egress"))
+	}
+	for _, g := range gs {
+		for _, f := range EvaluateS3Reach(g) {
+			if f.Result == verdict.Reachable && (hasEvidence(f, "unknown:") || hasEvidence(f, "blocked:")) {
+				t.Fatalf("a reachable finding carries unknown or blocked evidence: %+v", f)
+			}
+			if f.Result == verdict.Unknown && !hasEvidence(f, "unknown:") {
+				t.Fatalf("an unknown finding does not say why: %+v", f)
+			}
+		}
+	}
+}
+
+func TestV2ACLGraphsFromCloudFormationAndCDKGiveTheSameResult(t *testing.T) {
+	opts := loader.CFNOptions{AccountID: "111111111111", Region: "eu-north-1"}
+	cfn, _, err := loader.LoadCloudFormationChangeSet(filepath.Join(fixtures, "v2/cloudformation/passing/changeset.json"), filepath.Join(fixtures, "v2/cloudformation/passing/template.json"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdk, _, err := loader.LoadCDKSynth(filepath.Join(fixtures, "v2/cdk/passing"), loader.CFNOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, g := range map[string]*graph.Graph{"change set": cfn, "cdk": cdk} {
+		fs := EvaluateS3Reach(g)
+		if len(fs) != 1 || fs[0].Result != verdict.Reachable || !hasEvidence(fs[0], "(egress rule 100 allow)") {
+			t.Errorf("%s: %+v", name, fs)
 		}
 	}
 }
