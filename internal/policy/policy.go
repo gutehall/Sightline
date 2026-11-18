@@ -265,11 +265,9 @@ func relation(pattern, q string) Match {
 		return No
 	}
 	qp := literalPrefix(q)
-	if pattern == "*" {
-		return Yes
-	}
-	if !strings.Contains(pattern, "?") && strings.Count(pattern, "*") == 1 && strings.HasSuffix(pattern, "*") &&
-		strings.HasPrefix(qp, strings.TrimSuffix(pattern, "*")) {
+	// The pattern covers every string q stands for when it matches q's own text and has no '?':
+	// each '*' in q is then absorbed by a '*' in the pattern, so any expansion of it matches too.
+	if pattern == "*" || (!strings.Contains(pattern, "?") && Glob(pattern, q)) {
 		return Yes
 	}
 	if !strings.ContainsAny(pattern, "*?") {
@@ -338,4 +336,29 @@ func (s Statement) Applies(ms ...Match) Match {
 		return Maybe
 	}
 	return m
+}
+
+// PrincipalDirect reports whether the statement names the principal itself, or anyone, as opposed
+// to an account root. A key policy that names a role directly is enough on its own; one that names
+// only the account root hands the decision to the account's IAM policies.
+func (s Statement) PrincipalDirect(arn string) Match {
+	if s.NotPrincipal {
+		return Maybe
+	}
+	if s.AnyPrincipal {
+		return Yes
+	}
+	if hasPlaceholder(arn) {
+		return Maybe
+	}
+	best := No
+	for _, p := range s.AWS {
+		switch {
+		case hasPlaceholder(p):
+			best = Maybe
+		case p == "*" || p == arn || (strings.Contains(p, "*") && Glob(p, arn)):
+			return Yes
+		}
+	}
+	return best
 }

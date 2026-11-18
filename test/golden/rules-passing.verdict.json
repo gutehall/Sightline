@@ -10,7 +10,9 @@
       "result": "deny",
       "evidence": [
         "identity:implicit-deny",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -23,7 +25,9 @@
       "evidence": [
         "identity:ReadData",
         "bucket:AllowApp",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -35,7 +39,9 @@
       "result": "deny",
       "evidence": [
         "identity:implicit-deny",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -47,7 +53,9 @@
       "result": "deny",
       "evidence": [
         "identity:implicit-deny",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {

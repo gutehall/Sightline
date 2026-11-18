@@ -10,7 +10,9 @@
       "result": "deny",
       "evidence": [
         "identity:implicit-deny",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -22,7 +24,9 @@
       "result": "allow",
       "evidence": [
         "identity:ReadData",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -34,7 +38,9 @@
       "result": "deny",
       "evidence": [
         "identity:implicit-deny",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -46,7 +52,9 @@
       "result": "deny",
       "evidence": [
         "identity:implicit-deny",
-        "scp:not-applied"
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
       ]
     },
     {
@@ -57,7 +65,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "bucket:implicit-deny"
+        "bucket:implicit-deny",
+        "rcp:not-applied"
       ]
     },
     {
@@ -68,7 +77,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "allow",
       "evidence": [
-        "bucket:AllowOtherAccount"
+        "bucket:AllowOtherAccount",
+        "rcp:not-applied"
       ]
     },
     {
@@ -79,7 +89,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "bucket:implicit-deny"
+        "bucket:implicit-deny",
+        "rcp:not-applied"
       ]
     },
     {
@@ -90,7 +101,8 @@
       "resource": "arn:aws:s3:::sightline-data",
       "result": "deny",
       "evidence": [
-        "bucket:implicit-deny"
+        "bucket:implicit-deny",
+        "rcp:not-applied"
       ]
     },
     {
