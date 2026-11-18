@@ -17,7 +17,7 @@ const scp = () => read("./fixtures/passing/scp.json");
 const byType = (g, t) => g.resources.filter((r) => r.type === t);
 
 test("golden graphs validate against the graph schema", () => {
-  for (const n of ["passing", "failing", "secret", "cfn-passing", "cfn-failing"]) { const g = read(`./golden/${n}.graph.json`); assert.ok(validate(g), `${n}: ${JSON.stringify(validate.errors)}`); }
+  for (const n of ["passing", "failing", "secret", "cfn-passing", "cfn-failing", "cdk-passing"]) { const g = read(`./golden/${n}.graph.json`); assert.ok(validate(g), `${n}: ${JSON.stringify(validate.errors)}`); }
 });
 
 test("a graph with the SCP attached validates", () => {

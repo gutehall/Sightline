@@ -15,3 +15,7 @@ The Go loader turns each plan into the graph. `test/golden/*.graph.json` are its
 ## CloudFormation
 
 `cloudformation/{passing,failing}/` hold a JSON template and a `describe-change-set` style change set of the same shapes as the Terraform fixtures. The change set gives each resource's action, the template gives its properties. The loader tests check that they produce the same graph facts as the Terraform fixtures (`TestCloudFormationGivesTheSameFactsAsTerraform`). Golden graphs are `test/golden/cfn-*.graph.json`; they are loaded with account `111111111111` and region `eu-north-1`.
+
+## CDK
+
+`cdk/passing/` is a checked-in `cdk synth` output: `manifest.json` plus the stack template, with CDK-style hashed logical ids, the `CDKMetadata` resource, and a `BootstrapVersion` parameter. Synth is never run. `TestCDKGivesTheSameFactsAsTheChangeSet` checks it against the CloudFormation passing fixture. Golden graph: `test/golden/cdk-passing.graph.json`.
