@@ -1,15 +1,18 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/gutehall/Sightline/internal/graph"
 	"github.com/gutehall/Sightline/internal/identity"
+	"github.com/gutehall/Sightline/internal/live"
 	"github.com/gutehall/Sightline/internal/loader"
 	"github.com/gutehall/Sightline/internal/path"
 	"github.com/gutehall/Sightline/internal/rules"
@@ -32,6 +35,10 @@ Flags:
   --rules <file>       the architect rule file (required; an empty list is {"version":1,"rules":[]})
   --account-id <id>    fill AWS::AccountId for CloudFormation and CDK inputs
   --region <region>    fill AWS::Region for CloudFormation and CDK inputs
+  --live               read the account to resolve hops the plan leaves unknown. Only the
+                       sightline-live build has it. It sends resource ids and managed policy ARNs
+                       from the plan to the AWS API (read-only get and describe calls). The plan
+                       file is not uploaded. Off by default; this build makes no network call.
 
 The verdict is printed to stdout as JSON. Nothing is written to disk and nothing is sent anywhere.
 
@@ -43,7 +50,12 @@ Exit codes:
 
 type reviewArgs struct {
 	input, template, scp, sessionPolicy, rcp, rules, account, region string
+	live                                                             bool
 }
+
+// LiveAPI makes the API the live read talks to. It is nil in the default sightline build, which
+// has no AWS support and cannot make a call. The sightline-live build sets it.
+var LiveAPI func(ctx context.Context, region string) (live.API, error)
 
 func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
 	var a reviewArgs
@@ -56,6 +68,7 @@ func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
 	fs.StringVar(&a.rules, "rules", "", "")
 	fs.StringVar(&a.account, "account-id", "", "")
 	fs.StringVar(&a.region, "region", "", "")
+	fs.BoolVar(&a.live, "live", false, "")
 	var positional []string
 	for len(args) > 0 {
 		if err := fs.Parse(args); err != nil {
@@ -131,6 +144,14 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		}
 		*f.dst = raw
 		rep.Dropped = append(rep.Dropped, frep.Dropped...)
+	}
+
+	if a.live {
+		if LiveAPI == nil {
+			fmt.Fprint(stderr, "sightline review: --live needs the sightline-live build. This build has no AWS support and makes no network call.\n")
+			return ExitUsage
+		}
+		runLive(g, a.region, stderr)
 	}
 
 	idf, err := identity.Evaluate(g, opts)
@@ -218,4 +239,20 @@ func loadInput(a reviewArgs) (*graph.Graph, *loader.Report, error) {
 func has(m map[string]json.RawMessage, k string) bool {
 	_, ok := m[k]
 	return ok
+}
+
+// runLive reads the account for the hops the plan leaves unknown and adds what it finds to the graph.
+// A failure to start, a missing credential, or a denied call leaves the hop unknown and is named on
+// stderr; it never stops the review.
+func runLive(g *graph.Graph, region string, stderr io.Writer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	api, err := LiveAPI(ctx, region)
+	if err != nil {
+		fmt.Fprintf(stderr, "live: could not start the live read: %s\n", live.Reason(err))
+		return
+	}
+	for _, line := range live.Enrich(ctx, g, api).Summary() {
+		fmt.Fprintln(stderr, line)
+	}
 }

@@ -16,6 +16,10 @@ on:
         description: Also run the v2 jobs (needs a release that includes v2). They always run after a release.
         required: false
         default: "false"
+      include-live:
+        description: Also run the live-build job (needs a release that includes the sightline-live asset). It always runs after a release.
+        required: false
+        default: "false"
   workflow_run:
     workflows: [Release]
     types: [completed]
@@ -209,3 +213,30 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.review.outputs.exit-code }}
         run: test "$EXIT_CODE" = 1
+
+  # The live build, installed through the action, must run the offline fixtures with no credentials in
+  # the environment: with --live and nothing to read with, the hops stay unknown and the review runs.
+  live-build-runs-offline:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.include-live == 'true') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
+          live: "true"
+          plan: test/fixtures/passing/plan.json
+          rules: test/fixtures/rules/architect.yaml
+          region: eu-north-1
+      - name: The review must have run and passed
+        env:
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 0

@@ -28,6 +28,10 @@ inputs:
     description: Fills AWS::Region for CloudFormation and CDK inputs. Optional.
     required: false
     default: ""
+  live:
+    description: Install the live build (sightline-live) and run the review with --live, which reads the account (get and describe calls only) to resolve hops the plan leaves unknown. It sends resource ids and managed policy ARNs to the AWS API. The plan file is not uploaded. Credentials come from the job environment; this action does not handle them. Off by default.
+    required: false
+    default: "false"
   token:
     description: A token that can read the Sightline releases, only needed when they are not public. Pass the workflow's own token. It is used to download the release and for nothing else.
     required: false
@@ -49,6 +53,7 @@ runs:
         SIGHTLINE_RUNNER_ARCH: ${{ runner.arch }}
         SIGHTLINE_TEMP: ${{ runner.temp }}
         SIGHTLINE_TOKEN: ${{ inputs.token }}
+        SIGHTLINE_LIVE: ${{ inputs.live }}
       run: |
         set -euo pipefail
 
@@ -70,7 +75,9 @@ runs:
         esac
 
         base="https://github.com/gutehall/Sightline/releases/download/${SIGHTLINE_VERSION}"
-        asset="sightline_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz"
+        name=sightline
+        if [ "$SIGHTLINE_LIVE" = "true" ]; then name=sightline-live; fi
+        asset="${name}_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz"
         dir="${SIGHTLINE_TEMP}/sightline-install"
         mkdir -p "$dir/bin"
 
@@ -85,7 +92,7 @@ runs:
 
         # Verify the download against the release checksums before it is unpacked or run.
         (cd "$dir" && grep -F " $asset" checksums.txt | shasum -a 256 -c -)
-        tar -xzf "$dir/$asset" -C "$dir/bin" sightline
+        tar -xzf "$dir/$asset" -C "$dir/bin" "$name"
         echo "$dir/bin" >> "$GITHUB_PATH"
 
     - name: Review
@@ -98,17 +105,20 @@ runs:
         SIGHTLINE_TEMPLATE: ${{ inputs.template }}
         SIGHTLINE_ACCOUNT_ID: ${{ inputs.account-id }}
         SIGHTLINE_REGION: ${{ inputs.region }}
+        SIGHTLINE_LIVE: ${{ inputs.live }}
       run: |
         set -uo pipefail
 
+        cmd=sightline
         args=(review "$SIGHTLINE_PLAN" --rules "$SIGHTLINE_RULES")
+        if [ "$SIGHTLINE_LIVE" = "true" ]; then cmd=sightline-live; args+=(--live); fi
         [ -n "$SIGHTLINE_SCP" ] && args+=(--scp "$SIGHTLINE_SCP")
         [ -n "$SIGHTLINE_TEMPLATE" ] && args+=(--template "$SIGHTLINE_TEMPLATE")
         [ -n "$SIGHTLINE_ACCOUNT_ID" ] && args+=(--account-id "$SIGHTLINE_ACCOUNT_ID")
         [ -n "$SIGHTLINE_REGION" ] && args+=(--region "$SIGHTLINE_REGION")
 
         status=0
-        sightline "${args[@]}" || status=$?
+        "$cmd" "${args[@]}" || status=$?
         echo "exit-code=$status" >> "$GITHUB_OUTPUT"
 
         # Exit 1 and exit 2 both fail the check; the message says which it was.

@@ -91,7 +91,7 @@ func TestActionInstallsAReleasedBinaryByVersionAndDoesNotBuild(t *testing.T) {
 	}
 	for _, want := range []string{
 		"releases/download/${SIGHTLINE_VERSION}",
-		"sightline_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz",
+		"${name}_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz",
 		"checksums.txt",
 		"shasum -a 256 -c",
 		`^v[0-9]+\.[0-9]+\.[0-9]+$`,
@@ -129,7 +129,7 @@ func TestActionUsesNoCredentialsAndNoScriptInjection(t *testing.T) {
 
 func TestActionFailsTheCheckOnExitOneAndTwo(t *testing.T) {
 	raw := text(t, "action.yml")
-	for _, want := range []string{`sightline "${args[@]}" || status=$?`, `exit "$status"`, "1) echo", "2) echo"} {
+	for _, want := range []string{`"$cmd" "${args[@]}" || status=$?`, `exit "$status"`, "1) echo", "2) echo"} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("action.yml does not contain %q", want)
 		}
@@ -185,9 +185,11 @@ func TestReleaseWorkflowBuildsFromATagWithChecksums(t *testing.T) {
 			t.Errorf("release does not contain %q", want)
 		}
 	}
-	// The asset names the action downloads are the names the release publishes.
-	if !strings.Contains(text(t, "action.yml"), "sightline_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz") {
-		t.Error("action and release disagree on the asset name")
+	// The asset names the action downloads are the names the release publishes: the default build and the live build.
+	if !strings.Contains(text(t, "action.yml"), "${name}_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz") ||
+		!strings.Contains(text(t, "action.yml"), "name=sightline-live") ||
+		!strings.Contains(raw, "sightline-live_${TAG}_${os}_${arch}.tar.gz") {
+		t.Error("action and release disagree on the asset names")
 	}
 	for _, s := range steps(t, w, "jobs", "release", "steps") {
 		if run, _ := s["run"].(string); strings.Contains(run, "${{") {
@@ -274,7 +276,7 @@ func TestReviewStepPassesTheInputsAndKeepsTheExitCode(t *testing.T) {
 		code, out := runScript(t, run, map[string]string{
 			"GITHUB_OUTPUT":  ghOut,
 			"SIGHTLINE_PLAN": "infra/plan.json", "SIGHTLINE_RULES": "infra/rules.yaml",
-			"SIGHTLINE_SCP": "scp.json", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "111111111111", "SIGHTLINE_REGION": "",
+			"SIGHTLINE_SCP": "scp.json", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "111111111111", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": "false",
 		}, dir)
 		if code != c.exit {
 			t.Fatalf("sightline exit %d: step exit %d\n%s", c.exit, code, out)
@@ -300,7 +302,7 @@ func TestReviewStepDoesNotLetInputsInjectCommands(t *testing.T) {
 	evil := "plan.json; touch " + marker + " #"
 	code, out := runScript(t, script(t, "Review"), map[string]string{
 		"GITHUB_OUTPUT":  filepath.Join(t.TempDir(), "output"),
-		"SIGHTLINE_PLAN": evil, "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "",
+		"SIGHTLINE_PLAN": evil, "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": "false",
 	}, dir)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -328,6 +330,7 @@ func TestInstallStepRejectsBadVersionsAndPlatformsBeforeAnyDownload(t *testing.T
 	} {
 		env["SIGHTLINE_TEMP"] = t.TempDir()
 		env["SIGHTLINE_TOKEN"] = ""
+		env["SIGHTLINE_LIVE"] = "false"
 		env["GITHUB_PATH"] = filepath.Join(t.TempDir(), "path")
 		code, out := runScript(t, run, env, empty)
 		if code != 2 || !strings.Contains(out, "::error::") || strings.Contains(out, "curl") {
@@ -356,7 +359,7 @@ esac
 	ghPath := filepath.Join(t.TempDir(), "path")
 	code, out := runScript(t, script(t, "Install Sightline"), map[string]string{
 		"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64",
-		"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": ghPath, "SIGHTLINE_TOKEN": "",
+		"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": ghPath, "SIGHTLINE_TOKEN": "", "SIGHTLINE_LIVE": "false",
 	}, bin)
 	if code == 0 {
 		t.Fatalf("a download with a bad checksum was accepted:\n%s", out)
@@ -469,7 +472,7 @@ func TestAcceptanceAfterAReleaseOnlyRunsForThisRepositorysOwnTagPush(t *testing.
 		"github.event.workflow_run.event == 'push'",
 		"github.event.workflow_run.head_repository.full_name == github.repository",
 	} {
-		if strings.Count(raw, want) != 8 {
+		if strings.Count(raw, want) != 9 {
 			t.Errorf("every job must require %q", want)
 		}
 	}
@@ -485,7 +488,7 @@ func TestAcceptanceJobsAssertTheExactExitCodeNotJustAFailure(t *testing.T) {
 			t.Errorf("want %d x %q", n, want)
 		}
 	}
-	if strings.Count(raw, "token: ${{ github.token }}") != 8 {
+	if strings.Count(raw, "token: ${{ github.token }}") != 9 {
 		t.Error("every acceptance job must pass the workflow's own token so a private release can be downloaded")
 	}
 }
@@ -504,7 +507,7 @@ func TestInstallStepUsesTheTokenOnlyForTheDownloadAndOnlyWhenGiven(t *testing.T)
 	}
 	env := func(token string) map[string]string {
 		return map[string]string{"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64",
-			"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": filepath.Join(t.TempDir(), "path"), "SIGHTLINE_TOKEN": token}
+			"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": filepath.Join(t.TempDir(), "path"), "SIGHTLINE_TOKEN": token, "SIGHTLINE_LIVE": "false"}
 	}
 	// With a token: gh downloads, curl is never used, and the bad checksum still stops the install.
 	code, out := runScript(t, script(t, "Install Sightline"), env("tok123"), bin)
@@ -530,12 +533,19 @@ func TestV2AcceptanceJobsNeedAV2ReleaseAndAreOptInByHand(t *testing.T) {
 	if get(in, "include-v2", "required") == true || get(in, "include-v2", "default") != "false" {
 		t.Error("include-v2 must be optional and off by default: the release being tested may predate v2")
 	}
+	if get(in, "include-live", "required") == true || get(in, "include-live", "default") != "false" {
+		t.Error("include-live must be optional and off by default: the release being tested may predate the live build")
+	}
 	jobs := get(w, "jobs").(map[string]any)
 	for name, job := range jobs {
 		cond, _ := get(map[string]any{"j": job}, "j", "if").(string)
 		isV2 := strings.HasPrefix(name, "v2-")
+		isLive := strings.HasPrefix(name, "live-")
 		if isV2 != strings.Contains(cond, "include-v2") {
 			t.Errorf("%s: the include-v2 condition belongs on exactly the v2 jobs", name)
+		}
+		if isLive != strings.Contains(cond, "include-live") {
+			t.Errorf("%s: the include-live condition belongs on exactly the live job", name)
 		}
 		if isV2 && strings.Contains(cond, "workflow_dispatch'  ||") {
 			t.Errorf("%s runs on every dispatch", name)
@@ -547,5 +557,70 @@ func TestV2AcceptanceJobsNeedAV2ReleaseAndAreOptInByHand(t *testing.T) {
 		if !strings.Contains(raw, want) {
 			t.Errorf("acceptance does not reference %s", want)
 		}
+	}
+}
+
+func TestTheLiveInputInstallsTheLiveAssetAndPassesTheFlag(t *testing.T) {
+	// Install: the live asset is named, and with live the binary extracted is sightline-live.
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	curl := "#!/bin/sh\nout=\"\"; url=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift 2 ;; http*) url=\"$1\"; shift ;; *) shift ;; esac; done\necho \"$url\" >> " + calls + "\ncase \"$url\" in */checksums.txt) echo '0000000000000000000000000000000000000000000000000000000000000000  x' > \"$out\" ;; *) echo x > \"$out\" ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ live, asset string }{{"true", "sightline-live_v1.2.3_linux_amd64.tar.gz"}, {"false", "sightline_v1.2.3_linux_amd64.tar.gz"}} {
+		os.Remove(calls)
+		runScript(t, script(t, "Install Sightline"), map[string]string{"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64",
+			"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": filepath.Join(t.TempDir(), "path"), "SIGHTLINE_TOKEN": "", "SIGHTLINE_LIVE": c.live}, bin)
+		rec, _ := os.ReadFile(calls)
+		if !strings.Contains(string(rec), "/releases/download/v1.2.3/"+c.asset) {
+			t.Errorf("live=%s: downloads %q, want %s", c.live, rec, c.asset)
+		}
+	}
+	// Review: live runs sightline-live with --live; otherwise sightline without it.
+	for _, c := range []struct{ live, name string }{{"true", "sightline-live"}, {"false", "sightline"}} {
+		dir := t.TempDir()
+		argsFile := filepath.Join(dir, "args")
+		if err := os.WriteFile(filepath.Join(dir, c.name), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+argsFile+"\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		code, out := runScript(t, script(t, "Review"), map[string]string{"GITHUB_OUTPUT": filepath.Join(t.TempDir(), "o"), "SIGHTLINE_PLAN": "p.json", "SIGHTLINE_RULES": "r.yaml",
+			"SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": c.live}, dir)
+		raw, _ := os.ReadFile(argsFile)
+		hasFlag := strings.Contains(string(raw), "--live")
+		if code != 0 || hasFlag != (c.live == "true") {
+			t.Errorf("live=%s: exit %d, args %q, output %s", c.live, code, raw, out)
+		}
+	}
+}
+
+func TestTheActionStillUsesNoCredentialsWithTheLiveInput(t *testing.T) {
+	a := load(t, "action.yml")
+	if get(a, "inputs", "live", "default") != "false" || get(a, "inputs", "live", "required") == true {
+		t.Error("live must be optional and off by default")
+	}
+	desc := get(a, "inputs", "live", "description").(string)
+	for _, want := range []string{"sends resource ids", "plan file is not uploaded", "does not handle"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("the live input does not say %q", want)
+		}
+	}
+}
+
+func TestReadmeStatesWhatTheLiveFlagSends(t *testing.T) {
+	r := text(t, "README.md")
+	for _, want := range []string{
+		"`--live` sends resource ids to the AWS API",
+		"The plan file is still not uploaded",
+		"separate binary",
+		"Off unless you ask",
+		"Read-only",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("README does not contain %q", want)
+		}
+	}
+	if strings.Contains(text(t, "docs/review-boundary.md"), "out of v1 and lives in the later project") {
+		t.Error("the boundary doc still says the live read is out of scope")
 	}
 }

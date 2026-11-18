@@ -32,3 +32,18 @@ jobs:
           npm test
       - name: No AWS SDK in the module graph
         run: "! go list -m all | grep -i 'aws-sdk'"
+
+  # The live read is a separate module, so the default build's module graph stays free of the AWS SDK.
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: live/go.mod
+      - name: Live module vet, format, and tests
+        working-directory: live
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l .)"
+          go test ./...
