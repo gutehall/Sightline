@@ -25,6 +25,31 @@ sightline review plan.json --rules rules.yaml --scp scp.json  # also apply a loc
 
 The verdict is printed to stdout as JSON: one finding per principal, S3 action, and bucket, and one per subnet path. Secret-shaped values in the plan are dropped before anything is evaluated. Skipped resource types are listed by name and count on stderr. Nothing is written to disk.
 
+## GitHub Action
+
+Run the review on every pull request. The action installs a released binary by version and checks it against the release checksums; it never builds Sightline from the pull request branch. It uses no cloud credentials and no token of its own.
+
+```yaml
+name: Sightline review
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gutehall/Sightline@v0.1.0
+        with:
+          version: v0.1.0
+          plan: infra/plan.json
+          rules: infra/sightline-rules.yaml
+```
+
+Inputs: `version`, `plan`, `rules` (all required), and `scp`, `template`, `account-id`, `region` (optional). Exit 1 and exit 2 both fail the check.
+
 ## Exit codes
 
 | Code | Meaning |

@@ -1,0 +1,360 @@
+package action
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+const root = "../.."
+
+func load(t *testing.T, rel string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("%s: %v", rel, err)
+	}
+	return m
+}
+
+func text(t *testing.T, rel string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func get(m map[string]any, keys ...string) any {
+	var cur any = m
+	for _, k := range keys {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = mm[k]
+	}
+	return cur
+}
+
+func steps(t *testing.T, m map[string]any, keys ...string) []map[string]any {
+	t.Helper()
+	l, ok := get(m, keys...).([]any)
+	if !ok {
+		t.Fatalf("no steps at %v", keys)
+	}
+	var out []map[string]any
+	for _, s := range l {
+		out = append(out, s.(map[string]any))
+	}
+	return out
+}
+
+func TestActionIsACompositeWithTheDocumentedInputs(t *testing.T) {
+	a := load(t, "action.yml")
+	if get(a, "runs", "using") != "composite" {
+		t.Fatalf("using = %v", get(a, "runs", "using"))
+	}
+	in := get(a, "inputs").(map[string]any)
+	for _, name := range []string{"version", "plan", "rules"} {
+		if get(in, name, "required") != true {
+			t.Errorf("input %s must be required", name)
+		}
+	}
+	for _, name := range []string{"scp", "template", "account-id", "region"} {
+		if _, ok := in[name]; !ok {
+			t.Errorf("missing input %s", name)
+		}
+		if get(in, name, "required") == true {
+			t.Errorf("input %s must be optional", name)
+		}
+	}
+}
+
+func TestActionInstallsAReleasedBinaryByVersionAndDoesNotBuild(t *testing.T) {
+	raw := text(t, "action.yml")
+	for _, banned := range []string{"go build", "go install", "go run", "go get", "actions/setup-go", "git clone", "make "} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("the action must not build the binary: found %q", banned)
+		}
+	}
+	for _, want := range []string{
+		"releases/download/${SIGHTLINE_VERSION}",
+		"sightline_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz",
+		"checksums.txt",
+		"shasum -a 256 -c",
+		`^v[0-9]+\.[0-9]+\.[0-9]+$`,
+		"--proto '=https'",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("action.yml does not contain %q", want)
+		}
+	}
+	// The checksum is verified before the archive is unpacked.
+	if strings.Index(raw, "shasum -a 256 -c") > strings.Index(raw, "tar -xzf") {
+		t.Error("the archive is unpacked before its checksum is verified")
+	}
+}
+
+func TestActionUsesNoCredentialsAndNoScriptInjection(t *testing.T) {
+	a := load(t, "action.yml")
+	raw := text(t, "action.yml")
+	for _, banned := range []string{"secrets.", "AWS_ACCESS_KEY", "AWS_SECRET", "AWS_SESSION", "aws-actions", "configure-aws", "role-to-assume", "id-token", "GITHUB_TOKEN", "github.token"} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("the action must not touch credentials: found %q", banned)
+		}
+	}
+	expr := regexp.MustCompile(`\$\{\{`)
+	for _, s := range steps(t, a, "runs", "steps") {
+		run, _ := s["run"].(string)
+		if expr.MatchString(run) {
+			t.Errorf("step %q puts a ${{ }} expression in a script; pass it through env", s["name"])
+		}
+		if s["shell"] != "bash" {
+			t.Errorf("step %q must set shell: bash", s["name"])
+		}
+	}
+}
+
+func TestActionFailsTheCheckOnExitOneAndTwo(t *testing.T) {
+	raw := text(t, "action.yml")
+	for _, want := range []string{`sightline "${args[@]}" || status=$?`, `exit "$status"`, "1) echo", "2) echo"} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("action.yml does not contain %q", want)
+		}
+	}
+	// No path swallows a failure.
+	for _, banned := range []string{"continue-on-error", "|| true", "|| :"} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("found %q: a failing review must fail the check", banned)
+		}
+	}
+}
+
+func TestCIWorkflowRunsOnPullRequestsWithReadOnlyPermissions(t *testing.T) {
+	w := load(t, ".github/workflows/ci.yml")
+	on := get(w, "on").(map[string]any)
+	if _, ok := on["pull_request"]; !ok {
+		t.Error("ci must run on pull_request")
+	}
+	if get(w, "permissions", "contents") != "read" {
+		t.Error("ci must have read-only contents permission")
+	}
+	raw := text(t, ".github/workflows/ci.yml")
+	for _, want := range []string{"go vet ./...", "go test ./...", "npm test", "gofmt -l"} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("ci does not run %q", want)
+		}
+	}
+	for _, banned := range []string{"secrets.", "AWS_", "configure-aws"} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("ci must not use credentials: found %q", banned)
+		}
+	}
+}
+
+func TestReleaseWorkflowBuildsFromATagWithChecksums(t *testing.T) {
+	w := load(t, ".github/workflows/release.yml")
+	on := get(w, "on").(map[string]any)
+	if _, ok := on["push"]; !ok || get(on, "push", "tags") == nil {
+		t.Error("release must run on a pushed tag")
+	}
+	if _, ok := on["pull_request"]; ok {
+		t.Error("release must not run on pull requests")
+	}
+	if get(w, "permissions", "contents") != "read" {
+		t.Error("the workflow default must be read-only")
+	}
+	if get(w, "jobs", "release", "permissions", "contents") != "write" {
+		t.Error("only the release job may write contents")
+	}
+	raw := text(t, ".github/workflows/release.yml")
+	for _, want := range []string{"CGO_ENABLED=0", "sha256sum", "checksums.txt", "sightline_${TAG}_${os}_${arch}.tar.gz", "linux/amd64", "darwin/arm64"} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("release does not contain %q", want)
+		}
+	}
+	// The asset names the action downloads are the names the release publishes.
+	if !strings.Contains(text(t, "action.yml"), "sightline_${SIGHTLINE_VERSION}_${os}_${arch}.tar.gz") {
+		t.Error("action and release disagree on the asset name")
+	}
+	for _, s := range steps(t, w, "jobs", "release", "steps") {
+		if run, _ := s["run"].(string); strings.Contains(run, "${{") {
+			t.Errorf("step %v puts an expression in a script", s["name"])
+		}
+	}
+}
+
+func TestReadmeShowsTheWorkflowAndTheThreeExitCodes(t *testing.T) {
+	r := text(t, "README.md")
+	for _, want := range []string{
+		"uses: gutehall/Sightline@",
+		"pull_request",
+		"actions/checkout",
+		"permissions:",
+		"contents: read",
+		"| 0 |", "| 1 |", "| 2 |",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("README does not contain %q", want)
+		}
+	}
+	if strings.Contains(r, "secrets.") || strings.Contains(strings.ToLower(r), "aws_access_key") {
+		t.Error("the README workflow must not use credentials")
+	}
+}
+
+// ---- run the action's scripts for real, without the network ----
+
+func script(t *testing.T, name string) string {
+	t.Helper()
+	for _, s := range steps(t, load(t, "action.yml"), "runs", "steps") {
+		if s["name"] == name {
+			return s["run"].(string)
+		}
+	}
+	t.Fatalf("no step %q", name)
+	return ""
+}
+
+func runScript(t *testing.T, body string, env map[string]string, path string) (int, string) {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", body)
+	cmd.Env = []string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + t.TempDir()}
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatal(err)
+		}
+		code = ee.ExitCode()
+	}
+	return code, string(out)
+}
+
+func fakeSightline(t *testing.T, exit int) (dir, argsFile string) {
+	t.Helper()
+	dir = t.TempDir()
+	argsFile = filepath.Join(dir, "args")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsFile + "\nexit " + strconv.Itoa(exit) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "sightline"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, argsFile
+}
+
+func TestReviewStepPassesTheInputsAndKeepsTheExitCode(t *testing.T) {
+	run := script(t, "Review")
+	for _, c := range []struct {
+		exit int
+		msg  string
+	}{
+		{0, ""},
+		{1, "one or more rules failed"},
+		{2, "could not run"},
+		{3, "unexpected status 3"},
+	} {
+		dir, argsFile := fakeSightline(t, c.exit)
+		code, out := runScript(t, run, map[string]string{
+			"SIGHTLINE_PLAN": "infra/plan.json", "SIGHTLINE_RULES": "infra/rules.yaml",
+			"SIGHTLINE_SCP": "scp.json", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "111111111111", "SIGHTLINE_REGION": "",
+		}, dir)
+		if code != c.exit {
+			t.Fatalf("sightline exit %d: step exit %d\n%s", c.exit, code, out)
+		}
+		if c.msg != "" && !strings.Contains(out, "::error::") || !strings.Contains(out, c.msg) {
+			t.Fatalf("exit %d: output %q lacks %q", c.exit, out, c.msg)
+		}
+		raw, _ := os.ReadFile(argsFile)
+		got := strings.Fields(string(raw))
+		want := []string{"review", "infra/plan.json", "--rules", "infra/rules.yaml", "--scp", "scp.json", "--account-id", "111111111111"}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Fatalf("args = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestReviewStepDoesNotLetInputsInjectCommands(t *testing.T) {
+	dir, argsFile := fakeSightline(t, 0)
+	marker := filepath.Join(t.TempDir(), "pwned")
+	evil := "plan.json; touch " + marker + " #"
+	code, out := runScript(t, script(t, "Review"), map[string]string{
+		"SIGHTLINE_PLAN": evil, "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "",
+	}, dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("an input ran as a command")
+	}
+	raw, _ := os.ReadFile(argsFile)
+	if !strings.Contains(string(raw), evil) {
+		t.Fatalf("the input was not passed through as one argument: %q", raw)
+	}
+}
+
+func TestInstallStepRejectsBadVersionsAndPlatformsBeforeAnyDownload(t *testing.T) {
+	run := script(t, "Install Sightline")
+	// No curl on PATH: if the script reached the download it would fail with a different message.
+	empty := t.TempDir()
+	for name, env := range map[string]map[string]string{
+		"not a version":       {"SIGHTLINE_VERSION": "latest", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64"},
+		"path in the version": {"SIGHTLINE_VERSION": "v1.2.3/../../evil", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64"},
+		"branch name":         {"SIGHTLINE_VERSION": "main", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64"},
+		"prerelease suffix":   {"SIGHTLINE_VERSION": "v1.2.3-rc1", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64"},
+		"unsupported os":      {"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Windows", "SIGHTLINE_RUNNER_ARCH": "X64"},
+		"unsupported arch":    {"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "ARM"},
+	} {
+		env["SIGHTLINE_TEMP"] = t.TempDir()
+		env["GITHUB_PATH"] = filepath.Join(t.TempDir(), "path")
+		code, out := runScript(t, run, env, empty)
+		if code != 2 || !strings.Contains(out, "::error::") || strings.Contains(out, "curl") {
+			t.Errorf("%s: exit %d\n%s", name, code, out)
+		}
+	}
+}
+
+func TestInstallStepVerifiesTheChecksumBeforeUnpacking(t *testing.T) {
+	// A fake curl serves a tarball and a checksums file that do not match. The step must fail
+	// on the checksum and never unpack or add anything to PATH.
+	bin := t.TempDir()
+	serve := `#!/bin/sh
+out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac
+done
+case "$url" in
+  */checksums.txt) echo "0000000000000000000000000000000000000000000000000000000000000000  sightline_v1.2.3_linux_amd64.tar.gz" > "$out" ;;
+  *.tar.gz) echo "not really a tarball" > "$out" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(serve), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ghPath := filepath.Join(t.TempDir(), "path")
+	code, out := runScript(t, script(t, "Install Sightline"), map[string]string{
+		"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64",
+		"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": ghPath,
+	}, bin)
+	if code == 0 {
+		t.Fatalf("a download with a bad checksum was accepted:\n%s", out)
+	}
+	if _, err := os.Stat(ghPath); err == nil {
+		t.Fatal("the binary was added to PATH despite a bad checksum")
+	}
+}
