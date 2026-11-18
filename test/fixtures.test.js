@@ -9,6 +9,7 @@ const schema = (n) => read(`../schemas/${n}.schema.json`);
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 ajv.addSchema(schema("common"));
 const validate = ajv.compile(schema("graph"));
+const validateVerdict = ajv.compile(schema("verdict"));
 
 // Golden graphs are written by the Go loader (go test ./internal/loader -update).
 const passing = () => read("./golden/passing.graph.json");
@@ -59,4 +60,20 @@ test("an AKIA-shaped value in a graph fails validation", () => {
   const g = passing();
   g.resources[0].name = "AKIA" + "IOSFODNN7EXAMPLE";
   assert.equal(validate(g), false);
+});
+
+test("golden verdicts validate against the verdict schema and are ordered", () => {
+  for (const n of ["identity-passing", "identity-failing"]) {
+    const v = read(`./golden/${n}.verdict.json`);
+    assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
+    const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");
+    const sorted = [...v.findings].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    assert.deepEqual(v.findings, sorted, `${n}: findings not in kind, subject, resource, action order`);
+  }
+});
+
+test("the passing verdict allows GetObject for the app role; the failing one for the other account", () => {
+  const get = (n, subject) => read(`./golden/identity-${n}.verdict.json`).findings.find((f) => f.subject === subject && f.action === "s3:GetObject");
+  assert.equal(get("passing", "arn:aws:iam::111111111111:role/app").result, "allow");
+  assert.equal(get("failing", "arn:aws:iam::222222222222:root").result, "allow");
 });
