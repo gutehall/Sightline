@@ -248,7 +248,7 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 	switch typ {
 	case "AWS::S3::Bucket":
 		n := base(graph.TypeS3Bucket)
-		n.Name, n.ARN, n.AccountID = key, "arn:aws:s3:::"+key, c.opts.AccountID
+		n.Name, n.ARN, n.AccountID, n.Region = key, "arn:aws:s3:::"+key, c.opts.AccountID, c.opts.Region
 		return []graph.Resource{n}, true, nil
 	case "AWS::S3::BucketPolicy":
 		n := base(graph.TypeS3BucketPolicy)

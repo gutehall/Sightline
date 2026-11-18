@@ -48,6 +48,7 @@
       "type": "s3_bucket",
       "name": "sightline-data",
       "arn": "arn:aws:s3:::sightline-data",
+      "region": "eu-north-1",
       "account_id": "111111111111"
     },
     {

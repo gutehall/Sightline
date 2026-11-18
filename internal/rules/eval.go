@@ -1,0 +1,392 @@
+package rules
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/gutehall/Sightline/internal/graph"
+	"github.com/gutehall/Sightline/internal/identity"
+	"github.com/gutehall/Sightline/internal/path"
+	"github.com/gutehall/Sightline/internal/policy"
+	"github.com/gutehall/Sightline/internal/verdict"
+)
+
+// Rule findings use the verdict result words this way:
+//
+//	allow   the rule holds, and the review proved it
+//	deny    a finding contradicts the rule
+//	unknown the rule required a proof the review could not give; this fails the rule too
+//
+// A rule passes only on allow.
+
+// Passed reports whether a rule finding passes. Only an allow passes; unknown fails.
+func Passed(f verdict.Finding) bool { return f.Result == verdict.Allow }
+
+// Failed lists the rule findings that fail.
+func Failed(findings []verdict.Finding) []verdict.Finding {
+	var out []verdict.Finding
+	for _, f := range findings {
+		if f.Kind == verdict.KindRule && !Passed(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Apply judges the graph and the identity and path findings against the rules and returns one
+// rule finding per rule and subject (see each kind below). The input findings are not changed.
+func Apply(rs []Rule, g *graph.Graph, findings []verdict.Finding) []verdict.Finding {
+	ev := &evaluator{g: g, findings: findings}
+	ev.index()
+	var out []verdict.Finding
+	for _, r := range rs {
+		switch r.Kind {
+		case KindAllowedRegions:
+			out = append(out, ev.regions(r)...)
+		case KindNoPublicPath:
+			out = append(out, ev.noPublicPath(r)...)
+		case KindBanCrossAccount:
+			out = append(out, ev.banCrossAccount(r)...)
+		case KindAllowPrincipalOn:
+			out = append(out, ev.principalAction(r)...)
+		}
+	}
+	verdict.Sort(out)
+	return out
+}
+
+type bucketInfo struct {
+	name string
+	arn  string
+}
+
+type evaluator struct {
+	g        *graph.Graph
+	findings []verdict.Finding
+	buckets  []bucketInfo
+}
+
+func (e *evaluator) index() {
+	for _, r := range e.g.Resources {
+		if r.Change == "delete" || r.Type != graph.TypeS3Bucket {
+			continue
+		}
+		arn := r.ARN
+		if arn == "" {
+			arn = "arn:aws:s3:::" + r.Name
+		}
+		e.buckets = append(e.buckets, bucketInfo{name: r.Name, arn: arn})
+	}
+	sort.Slice(e.buckets, func(i, j int) bool { return e.buckets[i].name < e.buckets[j].name })
+}
+
+// matchPattern: exact, or one trailing wildcard.
+func matchPattern(pattern, s string) bool {
+	if strings.HasSuffix(pattern, "*") {
+		return strings.HasPrefix(s, strings.TrimSuffix(pattern, "*"))
+	}
+	return pattern == s
+}
+
+func (e *evaluator) matching(pattern string) []bucketInfo {
+	var out []bucketInfo
+	for _, b := range e.buckets {
+		if matchPattern(pattern, b.name) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func ruleFinding(r Rule, subject, action, resource, result string, evidence ...string) verdict.Finding {
+	if len(evidence) == 0 {
+		evidence = []string{"none"}
+	}
+	return verdict.Finding{
+		ID:       fmt.Sprintf("rule:%s:%s", r.ID, resource),
+		Kind:     verdict.KindRule,
+		Subject:  subject,
+		Action:   action,
+		Resource: resource,
+		Result:   result,
+		Evidence: evidence,
+		RuleID:   r.ID,
+	}
+}
+
+// ---- allowed_regions: one finding for the plan ----
+
+var azSuffix = regexp.MustCompile(`^([a-z]{2}(?:-[a-z]+)+-[0-9]+)[a-z]$`)
+var serviceRegion = regexp.MustCompile(`^com\.amazonaws\.([a-z]{2}(?:-[a-z]+)+-[0-9]+)\.`)
+
+// regionOf returns where a resource says it lives. ok is false for a regional type whose region
+// the plan does not give; known is false for a type that has no region to check.
+func regionOf(r graph.Resource) (region string, regional, ok bool) {
+	switch r.Type {
+	case graph.TypeS3Bucket:
+		return r.Region, true, r.Region != "" && !strings.Contains(r.Region, "${")
+	case graph.TypeSubnet:
+		if m := azSuffix.FindStringSubmatch(r.AvailabilityZone); m != nil {
+			return m[1], true, true
+		}
+		return "", true, false
+	case graph.TypeVPCGatewayEndpoint:
+		if m := serviceRegion.FindStringSubmatch(r.Service); m != nil {
+			return m[1], true, true
+		}
+		return "", true, false
+	}
+	return "", false, false
+}
+
+// regions: a resource with a known region outside the allowed list denies. A regional resource
+// (bucket, subnet, gateway endpoint) whose region the plan does not give cannot be proved to be
+// inside, so it makes the result unknown. With none of either, the rule holds.
+func (e *evaluator) regions(r Rule) []verdict.Finding {
+	allowed := map[string]bool{}
+	for _, a := range r.Regions {
+		allowed[a] = true
+	}
+	resource := "regions:" + strings.Join(sortedCopy(r.Regions), ",")
+	var outside, undetermined []string
+	for _, res := range e.g.Resources {
+		if res.Change == "delete" {
+			continue
+		}
+		region, regional, ok := regionOf(res)
+		switch {
+		case !regional:
+		case !ok:
+			undetermined = append(undetermined, "region-unknown:"+res.Address)
+		case !allowed[region]:
+			outside = append(outside, "outside:"+res.Address+":"+region)
+		}
+	}
+	switch {
+	case len(outside) > 0:
+		return []verdict.Finding{ruleFinding(r, "plan", KindAllowedRegions, resource, verdict.Deny, outside...)}
+	case len(undetermined) > 0:
+		return []verdict.Finding{ruleFinding(r, "plan", KindAllowedRegions, resource, verdict.Unknown, undetermined...)}
+	}
+	return []verdict.Finding{ruleFinding(r, "plan", KindAllowedRegions, resource, verdict.Allow, "all regions in the plan are allowed")}
+}
+
+// ---- no_public_path: one finding per matching bucket ----
+
+// noPublicPath: a bucket has a public path when a subnet has a route to an internet gateway and
+// some principal is allowed to use the bucket. Such a bucket denies. If no subnet has such a route,
+// or every principal is proved denied, there is no public path. A principal the review could not
+// decide makes the result unknown.
+func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
+	internet := path.InternetFacing(e.g)
+	var out []verdict.Finding
+	for _, b := range e.matching(r.Bucket) {
+		if len(internet) == 0 {
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Allow, "no subnet has a route to an internet gateway"))
+			continue
+		}
+		var allows, unknowns []string
+		for _, f := range e.findings {
+			if f.Kind != verdict.KindIdentity || f.Resource != b.arn {
+				continue
+			}
+			switch f.Result {
+			case verdict.Allow:
+				allows = append(allows, "finding:"+f.ID)
+			case verdict.Unknown:
+				unknowns = append(unknowns, "finding:"+f.ID)
+			}
+		}
+		var routes []string
+		for _, s := range internet {
+			routes = append(routes, "subnet:"+s.Subnet, "route:"+s.Route)
+		}
+		switch {
+		case len(allows) > 0:
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Deny, append(routes, allows...)...))
+		case len(unknowns) > 0:
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Unknown, append(routes, unknowns...)...))
+		default:
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Allow, append(routes, "no principal is allowed to use the bucket")...))
+		}
+	}
+	return out
+}
+
+// ---- ban_cross_account_principal: one finding per matching bucket ----
+
+func (e *evaluator) planAccounts() map[string]bool {
+	accts := map[string]bool{}
+	for _, r := range e.g.Resources {
+		if r.Change == "delete" {
+			continue
+		}
+		if r.Type == graph.TypeIAMRole || r.Type == graph.TypeS3Bucket {
+			if r.AccountID != "" {
+				accts[r.AccountID] = true
+			}
+			if a := policy.AccountOf(r.ARN); a != "" {
+				accts[a] = true
+			}
+		}
+	}
+	return accts
+}
+
+var bareAccount = regexp.MustCompile(`^[0-9]{12}$`)
+
+// accountOfPrincipal returns the account an AWS principal names, or "".
+func accountOfPrincipal(p string) string {
+	if bareAccount.MatchString(p) {
+		return p
+	}
+	return policy.AccountOf(p)
+}
+
+// banCrossAccount: a bucket policy Allow that names a principal outside the plan's accounts, or
+// anyone ("*"), denies. An outsider only under a Condition, a placeholder, or NotPrincipal is
+// unknown. If the plan's own account cannot be told (no role or bucket carries one), an AWS
+// principal cannot be called inside or outside, so the result is unknown.
+func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
+	pattern := r.Bucket
+	if pattern == "" {
+		pattern = "*"
+	}
+	accts := e.planAccounts()
+	var out []verdict.Finding
+	for _, b := range e.matching(pattern) {
+		var denies, unknowns []string
+		for _, res := range e.g.Resources {
+			if res.Change == "delete" || res.Type != graph.TypeS3BucketPolicy || res.Bucket != b.name {
+				continue
+			}
+			sts, err := policy.Parse(res.Policy, res.Address)
+			if err != nil {
+				unknowns = append(unknowns, "unreadable-policy:"+res.Address)
+				continue
+			}
+			for _, s := range sts {
+				if s.Effect != "Allow" {
+					continue
+				}
+				d, u := e.outsiders(s, accts)
+				denies = append(denies, d...)
+				unknowns = append(unknowns, u...)
+			}
+		}
+		switch {
+		case len(denies) > 0:
+			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Deny, uniqSorted(denies)...))
+		case len(unknowns) > 0:
+			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Unknown, uniqSorted(unknowns)...))
+		default:
+			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Allow, "no bucket policy allows a principal outside the plan's accounts"))
+		}
+	}
+	return out
+}
+
+func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies, unknowns []string) {
+	ref := s.Ref()
+	add := func(m policy.Match, what string) {
+		if m == policy.Yes && s.HasCondition {
+			m = policy.Maybe
+		}
+		switch m {
+		case policy.Yes:
+			denies = append(denies, ref+":"+what)
+		case policy.Maybe:
+			unknowns = append(unknowns, ref+":"+what)
+		}
+	}
+	if s.NotPrincipal {
+		add(policy.Maybe, "NotPrincipal")
+	}
+	if s.AnyPrincipal {
+		add(policy.Yes, "*")
+	}
+	for _, p := range s.AWS {
+		switch {
+		case p == "*":
+			add(policy.Yes, "*")
+		case strings.Contains(p, "${"):
+			add(policy.Maybe, p)
+		case accountOfPrincipal(p) == "":
+			add(policy.Maybe, p) // an unrecognized principal form
+		case len(accts) == 0:
+			add(policy.Maybe, p) // the plan's own account is not known
+		case !accts[accountOfPrincipal(p)]:
+			add(policy.Yes, p)
+		}
+	}
+	return denies, unknowns
+}
+
+// ---- allow_principal_action: one finding per matching bucket ----
+
+// principalAction: for each matching bucket, any principal outside the allowed pattern that has
+// an allow for the action denies; one the review could not decide is unknown.
+func (e *evaluator) principalAction(r Rule) []verdict.Finding {
+	var out []verdict.Finding
+	for _, b := range e.matching(r.Bucket) {
+		var denies, unknowns []string
+		considered := 0
+		for _, f := range e.findings {
+			if f.Kind != verdict.KindIdentity || f.Resource != b.arn || f.Action != r.Action {
+				continue
+			}
+			considered++
+			if matchPattern(r.Principal, f.Subject) {
+				continue
+			}
+			switch f.Result {
+			case verdict.Allow:
+				denies = append(denies, "finding:"+f.ID)
+			case verdict.Unknown:
+				unknowns = append(unknowns, "finding:"+f.ID)
+			}
+		}
+		subject, action := r.Principal, r.Action
+		switch {
+		case len(denies) > 0:
+			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Deny, denies...))
+		case len(unknowns) > 0:
+			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Unknown, unknowns...))
+		case !inActions(r.Action):
+			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Unknown, "action-not-evaluated:"+r.Action))
+		default:
+			out = append(out, ruleFinding(r, subject, action, b.arn, verdict.Allow, fmt.Sprintf("%d principal(s) considered; none outside the pattern is allowed", considered)))
+		}
+	}
+	return out
+}
+
+func inActions(a string) bool {
+	for _, x := range identity.S3Actions {
+		if x == a {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string{}, in...)
+	sort.Strings(out)
+	return out
+}
+
+func uniqSorted(in []string) []string {
+	m := map[string]bool{}
+	for _, s := range in {
+		m[s] = true
+	}
+	out := make([]string, 0, len(m))
+	for s := range m {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}

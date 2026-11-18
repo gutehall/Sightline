@@ -333,3 +333,28 @@ func containsStar(l []string) bool {
 	}
 	return false
 }
+
+// InternetSubnet is a subnet whose own route table has a route to an internet gateway.
+type InternetSubnet struct {
+	Subnet string // subnet address
+	Route  string // route address
+}
+
+// InternetFacing lists subnets whose route table has a route to an internet gateway, in graph order.
+func InternetFacing(g *graph.Graph) []InternetSubnet {
+	ix := build(g)
+	var out []InternetSubnet
+	for _, s := range ix.subnets {
+		rt, ok := ix.tables[s.RouteTable]
+		if !ok {
+			continue
+		}
+		for _, r := range ix.routesOf(rt) {
+			if r.TargetKind == graph.TargetInternetGateway {
+				out = append(out, InternetSubnet{Subnet: s.Address, Route: r.Address})
+				break
+			}
+		}
+	}
+	return out
+}

@@ -28,3 +28,22 @@ The architect's rules are the product the engineer runs in CI. A shell command p
 
 - The rule schema and the rules issue use these four kinds.
 - A different rule language requires updating both issues before they leave Backlog.
+
+## Rule findings
+
+A rule produces `rule` findings that carry the rule id. They use the verdict result words this way:
+
+- `allow`: the rule holds and the review proved it.
+- `deny`: a finding contradicts the rule.
+- `unknown`: the rule required a proof the review could not give.
+
+A rule passes only on `allow`. `deny` and `unknown` both fail it. Rule ids must be unique.
+
+Rule file fields, by kind:
+
+| Kind | Fields |
+|------|--------|
+| `allowed_regions` | `regions` |
+| `no_public_path` | `bucket` |
+| `ban_cross_account_principal` | optional `bucket` (default: every bucket) |
+| `allow_principal_action` | `principal`, `action`, `bucket` |
