@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gutehall/Sightline/internal/graph"
@@ -280,7 +281,7 @@ func TestOneFindingPerSubnetInStableOrder(t *testing.T) {
 }
 
 func TestGoldenVerdicts(t *testing.T) {
-	for _, name := range []string{"passing", "failing", "noroute", "nat"} {
+	for _, name := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall"} {
 		t.Run(name, func(t *testing.T) {
 			v := verdict.New(EvaluateS3Reach(tf(t, name)))
 			path := filepath.Join(golden, "path-"+name+".verdict.json")
@@ -300,5 +301,174 @@ func TestGoldenVerdicts(t *testing.T) {
 				t.Fatalf("verdict differs from %s; rerun with -update if intended", path)
 			}
 		})
+	}
+}
+
+// --- DM3-892: an unmodeled hop is unknown, never reachable ---
+
+func hasEvidence(f verdict.Finding, sub string) bool {
+	for _, e := range f.Evidence {
+		if strings.Contains(e, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNetworkACLMakesTheReachablePathUnknownAndNamesTheACL(t *testing.T) {
+	f := one(t, tf(t, "nacl"), "aws_subnet.private")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "unknown:network ACL aws_network_acl.private is not modeled") {
+		t.Fatalf("%+v", f)
+	}
+	// The hops that were walked are still listed, so the reviewer sees the path that is unproved.
+	if !hasEvidence(f, "gateway-endpoint:aws_vpc_endpoint.s3") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestNetworkACLDoesNotTurnAnUnreachablePathReachableOrUnknown(t *testing.T) {
+	g := tf(t, "noroute")
+	g.Skipped = append(g.Skipped, graph.Skipped{Address: "aws_network_acl.x", Type: "aws_network_acl"})
+	if f := one(t, g, "aws_subnet.private"); f.Result != verdict.Unreachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestEveryNetworkACLResourceTypeIsRecognized(t *testing.T) {
+	for _, typ := range []string{"aws_network_acl", "aws_network_acl_rule", "aws_default_network_acl", "aws_network_acl_association",
+		"AWS::EC2::NetworkAcl", "AWS::EC2::NetworkAclEntry", "AWS::EC2::SubnetNetworkAclAssociation"} {
+		g := tf(t, "passing")
+		g.Skipped = append(g.Skipped, graph.Skipped{Address: "acl", Type: typ})
+		if f := one(t, g, "aws_subnet.private"); f.Result != verdict.Unknown {
+			t.Errorf("%s: %+v", typ, f)
+		}
+	}
+	g := tf(t, "passing")
+	g.Skipped = append(g.Skipped, graph.Skipped{Address: "x", Type: "aws_lambda_function"})
+	if f := one(t, g, "aws_subnet.private"); f.Result != verdict.Reachable {
+		t.Errorf("an unrelated skipped type changed the result: %+v", f)
+	}
+}
+
+func TestRouteToATransitGatewayIsUnknown(t *testing.T) {
+	f := one(t, tf(t, "tgw"), "aws_subnet.private")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "route to a Transit Gateway tgw-0abc is not modeled") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestRouteToAFirewallOrInterfaceEndpointIsUnknown(t *testing.T) {
+	f := one(t, tf(t, "firewall"), "aws_subnet.private")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "endpoint vpce-fw is not in the plan") || !hasEvidence(f, "interface endpoint or a firewall") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestUnmodeledNonDefaultRoutes(t *testing.T) {
+	for name, c := range map[string]struct {
+		dest string
+		want string
+	}{
+		"public destination":  {"203.0.113.0/24", verdict.Unknown},
+		"prefix list":         {"pl-0123", verdict.Unknown},
+		"private 10/8":        {"10.1.0.0/16", verdict.Unreachable},
+		"private 172.16/12":   {"172.20.0.0/16", verdict.Unreachable},
+		"private 192.168/16":  {"192.168.1.0/24", verdict.Unreachable},
+		"not a prefix at all": {"", verdict.Unknown},
+		"wider than private":  {"10.0.0.0/7", verdict.Unknown},
+	} {
+		g := net(subnet("s", "s-1", "rt"), table("rt", "rt"), route("r", "rt", c.dest, graph.TargetOther, "tgw-1"))
+		if f := one(t, g, "s"); f.Result != c.want {
+			t.Errorf("%s: %+v, want %s", name, f, c.want)
+		}
+	}
+}
+
+func TestUnmodeledRouteBesideAnS3EndpointStillBlocksTheProof(t *testing.T) {
+	g := net(subnet("s", "s-1", "rt"), table("rt", "rt"),
+		endpoint("ep", "vpce-s3", "com.amazonaws.eu-north-1.s3", ""),
+		route("r", "rt", "pl", graph.TargetGatewayEndpoint, "vpce-s3"),
+		route("x", "rt", "pl-other", graph.TargetOther, "tgw-1"))
+	if f := one(t, g, "s"); f.Result != verdict.Unknown {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestUnmodeledRouteInTheNATSubnetIsUnknown(t *testing.T) {
+	g := net(subnet("priv", "sp", "rp"), subnet("pub", "sb", "rb"), table("rp", "rp"), table("rb", "rb"),
+		graph.Resource{Address: "nat", Type: graph.TypeNATGateway, ID: "nat-1", Subnet: "sb"},
+		graph.Resource{Address: "igw", Type: graph.TypeInternetGateway, ID: "igw-1"},
+		route("rd", "rp", "0.0.0.0/0", graph.TargetNATGateway, "nat-1"),
+		route("ri", "rb", "0.0.0.0/0", graph.TargetInternetGateway, "igw-1"),
+		route("rt", "rb", "198.51.100.0/24", graph.TargetOther, "tgw-9"))
+	if f := one(t, g, "priv"); f.Result != verdict.Unknown {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestLoadersKeepTheIDOfAnUnmodeledRouteTarget(t *testing.T) {
+	g, _, err := loader.ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
+	 {"address":"r1","type":"aws_route","change":{"actions":["create"],"after":{"route_table_id":"rt","destination_cidr_block":"1.0.0.0/8","transit_gateway_id":"tgw-1"}}},
+	 {"address":"r2","type":"aws_route","change":{"actions":["create"],"after":{"route_table_id":"rt","destination_cidr_block":"2.0.0.0/8","vpc_peering_connection_id":"pcx-1"}}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"tgw-1", "pcx-1"} {
+		if r := g.Resources[i]; r.TargetKind != graph.TargetOther || r.Target != want {
+			t.Fatalf("%+v", r)
+		}
+	}
+	c, _, err := loader.ParseCloudFormationTemplate([]byte(`{"Resources":{"R":{"Type":"AWS::EC2::Route","Properties":{"RouteTableId":"rt","DestinationCidrBlock":"1.0.0.0/8","TransitGatewayId":"tgw-2"}}}}`), loader.CFNOptions{}, "cloudformation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := c.Resources[0]; r.TargetKind != graph.TargetOther || r.Target != "tgw-2" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Unknown is never reachable: across every fixture and synthetic graph in this package.
+func TestUnknownEvidenceIsNeverStoredAsReachable(t *testing.T) {
+	var graphs []*graph.Graph
+	for _, n := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall"} {
+		graphs = append(graphs, tf(t, n))
+	}
+	for _, f := range [][]graph.Resource{
+		{subnet("s", "s", "")},
+		{subnet("s", "s", "rt")},
+		{subnet("s", "s", "rt"), table("rt", "rt"), route("d", "rt", "0.0.0.0/0", graph.TargetOther, "tgw-1")},
+	} {
+		graphs = append(graphs, net(f...))
+	}
+	for _, g := range graphs {
+		for _, f := range EvaluateS3Reach(g) {
+			if f.Result == verdict.Reachable && hasEvidence(f, "unknown:") {
+				t.Fatalf("reachable finding carries unknown evidence: %+v", f)
+			}
+			if f.Result == verdict.Unknown && !hasEvidence(f, "unknown:") {
+				t.Fatalf("unknown finding does not say why: %+v", f)
+			}
+		}
+	}
+}
+
+// A rule that requires a proof treats unknown as a failure, for the path results the review reads.
+func TestAProofRequiringRuleFailsOnUnknown(t *testing.T) {
+	unknown := one(t, tf(t, "nacl"), "aws_subnet.private")
+	for _, want := range []string{verdict.Reachable, verdict.Unreachable, verdict.Allow, verdict.Deny} {
+		if unknown.Proves(want) {
+			t.Fatalf("unknown proved %s", want)
+		}
+	}
+	if !one(t, tf(t, "noroute"), "aws_subnet.private").Proves(verdict.Unreachable) {
+		t.Fatal("an unreachable finding should prove unreachable")
+	}
+	if !one(t, tf(t, "passing"), "aws_subnet.private").Proves(verdict.Reachable) {
+		t.Fatal("a reachable finding should prove reachable")
+	}
+	// "This bucket must have no path from the subnet" requires the proof unreachable.
+	noPath := func(f verdict.Finding) bool { return f.Proves(verdict.Unreachable) }
+	if noPath(one(t, tf(t, "tgw"), "aws_subnet.private")) {
+		t.Fatal("a rule requiring unreachable passed on unknown")
 	}
 }

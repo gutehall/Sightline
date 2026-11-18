@@ -220,6 +220,13 @@ func routeTarget(a attrs) (kind, target string) {
 	case a.str("vpc_endpoint_id") != "":
 		return graph.TargetGatewayEndpoint, a.str("vpc_endpoint_id")
 	}
+	// Not modeled in v1 (Transit Gateway, peering, network interface, ...): keep the id so the
+	// path engine can name what it cannot prove.
+	for _, k := range []string{"transit_gateway_id", "vpc_peering_connection_id", "network_interface_id", "egress_only_gateway_id", "carrier_gateway_id", "local_gateway_id", "core_network_arn", "instance_id"} {
+		if v := a.str(k); v != "" {
+			return graph.TargetOther, v
+		}
+	}
 	return graph.TargetOther, ""
 }
 

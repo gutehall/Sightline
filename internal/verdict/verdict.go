@@ -62,3 +62,10 @@ func Sort(fs []Finding) {
 		return a.Action < b.Action
 	})
 }
+
+// Proves reports whether the finding is a proof of want. A rule that requires a proof must call
+// this and nothing weaker: unknown is a proved gap, so it never proves anything, not even the
+// result a reviewer would hope for.
+func (f Finding) Proves(want string) bool {
+	return f.Result != Unknown && f.Result == want
+}

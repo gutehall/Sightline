@@ -7,6 +7,7 @@ package path
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/gutehall/Sightline/internal/graph"
@@ -79,9 +80,22 @@ func build(g *graph.Graph) *index {
 // "unknown:<why>". A resource the plan deletes is not part of the result.
 func EvaluateS3Reach(g *graph.Graph) []verdict.Finding {
 	ix := build(g)
+	acls := networkACLs(g)
 	var out []verdict.Finding
 	for _, s := range ix.subnets {
 		result, evidence := ix.reach(s)
+		// A network ACL can only deny, so it cannot make an unreachable path reachable. It can
+		// turn a proved-reachable path into one the review cannot prove.
+		if result == verdict.Reachable && len(acls) > 0 {
+			result = verdict.Unknown
+			for _, a := range acls {
+				evidence = append(evidence, "unknown:network ACL "+a+" is not modeled")
+			}
+		}
+		// Unknown is never stored as reachable.
+		if result == verdict.Reachable && hasUnknown(evidence) {
+			result = verdict.Unknown
+		}
 		out = append(out, verdict.Finding{
 			ID:       fmt.Sprintf("path:%s:%s:%s", s.Address, Action, Resource),
 			Kind:     verdict.KindPath,
@@ -110,6 +124,12 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 
 	routes := ix.routesOf(rt)
 
+	// A route to something the model does not understand (Transit Gateway, peering, a network
+	// interface, ...) could carry S3 traffic unless its destination is private address space.
+	if r, ok := unmodeledRoute(routes); ok {
+		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
+	}
+
 	// A gateway endpoint route to S3 is the more specific route and wins over the default route.
 	for _, r := range routes {
 		if r.TargetKind != graph.TargetGatewayEndpoint {
@@ -117,7 +137,7 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 		}
 		ep, ok := ix.endpoints[r.Target]
 		if !ok {
-			return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:endpoint "+r.Target+" is not in the plan")
+			return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:endpoint "+r.Target+" is not in the plan; it may be an interface endpoint or a firewall, which are not modeled")
 		}
 		if !strings.HasSuffix(ep.Service, ".s3") {
 			continue // an endpoint for another service
@@ -144,7 +164,7 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 		}
 		return verdict.Unknown, append(hops, "internet-gateway:"+def.Target, "unknown:a public IP for the workload is not modeled")
 	}
-	return verdict.Unknown, append(hops, "unknown:default route target "+describe(def)+" is not modeled")
+	return verdict.Unknown, append(hops, "unknown:"+unmodeledReason(def))
 }
 
 func (ix *index) viaNAT(def graph.Resource, hops []string) (string, []string) {
@@ -166,13 +186,16 @@ func (ix *index) viaNAT(def graph.Resource, hops []string) (string, []string) {
 		return verdict.Unknown, append(hops, "unknown:route table "+ns.RouteTable+" is not in the plan")
 	}
 	hops = append(hops, "route-table:"+nrt.Address)
+	if r, ok := unmodeledRoute(ix.routesOf(nrt)); ok {
+		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
+	}
 	nd, ok := defaultRouteOf(ix.routesOf(nrt))
 	if !ok {
 		return verdict.Unreachable, append(hops, "missing:default route in the NAT gateway's route table")
 	}
 	hops = append(hops, "route:"+nd.Address)
 	if nd.TargetKind != graph.TargetInternetGateway {
-		return verdict.Unknown, append(hops, "unknown:the NAT subnet's default route target "+describe(nd)+" is not modeled")
+		return verdict.Unknown, append(hops, "unknown:the NAT subnet's "+unmodeledReason(nd))
 	}
 	igw, ok := ix.igws[nd.Target]
 	if !ok {
@@ -204,11 +227,75 @@ func defaultRouteOf(routes []graph.Resource) (graph.Resource, bool) {
 	return graph.Resource{}, false
 }
 
-func describe(r graph.Resource) string {
-	if r.Target != "" {
-		return r.Target
+// unmodeledRoute returns the first non-default route to a target the model does not understand
+// whose destination is not private address space. A default route to such a target is judged by
+// the default-route logic, which runs only when no gateway endpoint route for S3 wins.
+func unmodeledRoute(routes []graph.Resource) (graph.Resource, bool) {
+	for _, r := range routes {
+		if r.TargetKind == graph.TargetOther && r.Destination != defaultRoute && !privateDestination(r.Destination) {
+			return r, true
+		}
 	}
-	return r.TargetKind
+	return graph.Resource{}, false
+}
+
+// privateDestination reports whether a destination CIDR is inside private address space, which
+// S3's public endpoints are never in.
+func privateDestination(dest string) bool {
+	p, err := netip.ParsePrefix(dest)
+	if err != nil {
+		return false
+	}
+	for _, private := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"} {
+		if netip.MustParsePrefix(private).Contains(p.Addr()) && p.Bits() >= netip.MustParsePrefix(private).Bits() {
+			return true
+		}
+	}
+	return false
+}
+
+// unmodeledReason names a route target the model does not understand.
+func unmodeledReason(r graph.Resource) string {
+	what := "a target"
+	switch t := r.Target; {
+	case strings.HasPrefix(t, "tgw-"):
+		what = "a Transit Gateway"
+	case strings.HasPrefix(t, "pcx-"):
+		what = "a VPC peering connection"
+	case strings.HasPrefix(t, "eni-"), strings.HasPrefix(t, "i-"):
+		what = "a network interface or instance"
+	case strings.HasPrefix(t, "vgw-"):
+		what = "a virtual private gateway"
+	case strings.HasPrefix(t, "eigw-"):
+		what = "an egress-only internet gateway"
+	}
+	id := r.Target
+	if id == "" {
+		id = "(unknown target)"
+	}
+	return "route to " + what + " " + id + " is not modeled"
+}
+
+func hasUnknown(evidence []string) bool {
+	for _, e := range evidence {
+		if strings.HasPrefix(e, "unknown:") {
+			return true
+		}
+	}
+	return false
+}
+
+// networkACLs lists the network ACL resources the plan carries. They are outside the v1 set, so
+// the loader names them in the skipped list.
+func networkACLs(g *graph.Graph) []string {
+	var out []string
+	for _, s := range g.Skipped {
+		t := strings.ToLower(s.Type)
+		if strings.Contains(t, "network_acl") || strings.Contains(t, "networkacl") {
+			out = append(out, s.Address)
+		}
+	}
+	return out
 }
 
 // endpointPolicy reports whether the endpoint's policy is the default full access. A custom

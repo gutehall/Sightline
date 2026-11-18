@@ -36,3 +36,11 @@ Evidence entries are `<layer>:<sid or policy address>`, with layers `identity`, 
 - `failing/`: the private route table's default route goes straight to an internet gateway. Unknown, not reachable.
 
 Golden verdicts are `test/golden/path-*.verdict.json`.
+
+## Unmodeled hops
+
+- `nacl/`: the passing plan plus a network ACL. The reachable path becomes unknown and the evidence names the ACL.
+- `tgw/`: the default route goes to a Transit Gateway. Unknown.
+- `firewall/`: the default route goes to a `vpce-` endpoint that is not a gateway endpoint in the plan (a firewall or interface endpoint). Unknown.
+
+`Finding.Proves(result)` is what a rule that requires a proof calls; unknown never proves anything.
