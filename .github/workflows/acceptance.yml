@@ -12,6 +12,10 @@ on:
       version:
         description: The released version to test, for example v0.1.0
         required: true
+      include-v2:
+        description: Also run the v2 jobs (needs a release that includes v2). They always run after a release.
+        required: false
+        default: "false"
   workflow_run:
     workflows: [Release]
     types: [completed]
@@ -111,3 +115,97 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.review.outputs.exit-code }}
         run: test "$EXIT_CODE" = 2
+
+  v2-passing-fixture-passes:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.include-v2 == 'true') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
+          plan: test/fixtures/v2/passing/plan.json
+          rules: test/fixtures/rules/architect-v2.json
+
+  v2-failing-fixture-fails:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.include-v2 == 'true') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
+          plan: test/fixtures/v2/failing/plan.json
+          rules: test/fixtures/rules/architect-v2.json
+      - name: The review must have run and exited 1, not failed to install
+        env:
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 1
+
+  v2-failing-cdk-synth-fails:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.include-v2 == 'true') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
+          plan: test/fixtures/v2/cdk/failing
+          rules: test/fixtures/rules/architect-v2.json
+      - name: The review must have run and exited 1, not failed to install
+        env:
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 1
+
+  v2-failing-change-set-fails:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.include-v2 == 'true') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: review
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
+          plan: test/fixtures/v2/cloudformation/failing/changeset.json
+          rules: test/fixtures/rules/architect-v2.json
+          template: test/fixtures/v2/cloudformation/failing/template.json
+          account-id: "111111111111"
+          region: eu-north-1
+      - name: The review must have run and exited 1, not failed to install
+        env:
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 1
