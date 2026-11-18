@@ -10,4 +10,4 @@ Trimming: `aws_subnet.after.route_table_id` stands in for `aws_route_table_assoc
 | `passing/` | Private subnet, gateway endpoint route to S3, role allowed `s3:GetObject`, bucket policy names only that role, SCP that denies only `s3:DeleteBucket` | role `allow`, subnet to S3 `reachable`, no public or cross-account path |
 | `failing/` | Route `0.0.0.0/0` to an internet gateway, bucket policy allows account `222222222222` `s3:GetObject` | cross-account `allow`, internet route present |
 
-`test/helpers/plan-to-graph.js` is a stand-in normalizer for these fixtures until the loader lands. Replace it then.
+The Go loader turns each plan into the graph. `test/golden/*.graph.json` are its checked-in output: `go test ./internal/loader` compares against them, and `npm test` validates them against the schema. Regenerate with `go test ./internal/loader -update`.

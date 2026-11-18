@@ -2,27 +2,37 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import Ajv2020 from "ajv/dist/2020.js";
-import { loadPlan } from "./helpers/plan-to-graph.js";
 
-const schema = (n) => JSON.parse(readFileSync(new URL(`../schemas/${n}.schema.json`, import.meta.url)));
-const fx = (p) => new URL(`./fixtures/${p}`, import.meta.url).pathname;
+const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+const schema = (n) => read(`../schemas/${n}.schema.json`);
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 ajv.addSchema(schema("common"));
 const validate = ajv.compile(schema("graph"));
 
-const passing = () => loadPlan(fx("passing/plan.json"), fx("passing/scp.json"));
-const failing = () => loadPlan(fx("failing/plan.json"));
+// Golden graphs are written by the Go loader (go test ./internal/loader -update).
+const passing = () => read("./golden/passing.graph.json");
+const failing = () => read("./golden/failing.graph.json");
+const scp = () => read("./fixtures/passing/scp.json");
 const byType = (g, t) => g.resources.filter((r) => r.type === t);
 
-test("passing fixture loads and validates", () => {
+test("golden graphs validate against the graph schema", () => {
+  for (const g of [passing(), failing()]) assert.ok(validate(g), JSON.stringify(validate.errors));
+});
+
+test("a graph with the SCP attached validates", () => {
   const g = passing();
+  g.scp = scp();
   assert.ok(validate(g), JSON.stringify(validate.errors));
+});
+
+test("passing fixture: private subnet, gateway endpoint route, one skipped type", () => {
+  const g = passing();
   assert.deepEqual(g.skipped, [{ address: "aws_cloudwatch_log_group.app", type: "aws_cloudwatch_log_group" }]);
   assert.equal(byType(g, "subnet").length, 1);
   assert.equal(byType(g, "vpc_gateway_endpoint").length, 1);
   assert.equal(byType(g, "internet_gateway").length, 0);
-  assert.ok(g.scp);
+  assert.equal(byType(g, "route")[0].target_kind, "vpc_gateway_endpoint");
 });
 
 test("passing fixture: role may GetObject, bucket policy names no other account, SCP does not deny", () => {
@@ -32,36 +42,21 @@ test("passing fixture: role may GetObject, bucket policy names no other account,
   assert.deepEqual(principals, ["arn:aws:iam::111111111111:role/app"]);
   const [ip] = byType(g, "iam_policy");
   assert.equal(ip.policy.Statement[0].Action, "s3:GetObject");
-  const denied = [g.scp.Statement].flat().filter((s) => s.Effect === "Deny").flatMap((s) => [s.Action].flat());
+  const denied = [scp().Statement].flat().filter((s) => s.Effect === "Deny").flatMap((s) => [s.Action].flat());
   assert.ok(!denied.includes("s3:GetObject") && !denied.includes("s3:*") && !denied.includes("*"));
-  const route = byType(g, "route")[0];
-  assert.equal(route.target_kind, "vpc_gateway_endpoint");
 });
 
-test("failing fixture loads and validates, with internet route and cross-account allow", () => {
+test("failing fixture: internet route and cross-account allow", () => {
   const g = failing();
-  assert.ok(validate(g), JSON.stringify(validate.errors));
   assert.ok(byType(g, "route").some((r) => r.destination === "0.0.0.0/0" && r.target_kind === "internet_gateway"));
-  const [bp] = byType(g, "s3_bucket_policy");
-  const st = [bp.policy.Statement].flat()[0];
+  const st = [byType(g, "s3_bucket_policy")[0].policy.Statement].flat()[0];
   assert.equal(st.Effect, "Allow");
   assert.match(st.Principal.AWS, /:222222222222:/);
   assert.equal(st.Action, "s3:GetObject");
 });
 
-test("a plan with an AKIA-shaped string fails graph validation once loaded", () => {
-  const key = "AKIA" + "IOSFODNN7EXAMPLE";
-  const dir = new URL("./fixtures/passing/plan.json", import.meta.url).pathname;
-  const plan = JSON.parse(readFileSync(dir, "utf8"));
-  plan.resource_changes[0].change.after.bucket = key;
-  const tmp = new URL(`./fixtures/.tmp-akia-${process.pid}.json`, import.meta.url).pathname;
-  return import("node:fs").then(({ writeFileSync, rmSync }) => {
-    writeFileSync(tmp, JSON.stringify(plan));
-    try {
-      const g = loadPlan(tmp);
-      assert.equal(validate(g), false);
-    } finally {
-      rmSync(tmp, { force: true });
-    }
-  });
+test("an AKIA-shaped value in a graph fails validation", () => {
+  const g = passing();
+  g.resources[0].name = "AKIA" + "IOSFODNN7EXAMPLE";
+  assert.equal(validate(g), false);
 });

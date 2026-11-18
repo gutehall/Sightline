@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "terraform"
+  },
+  "resources": [
+    {
+      "address": "aws_s3_bucket.data",
+      "change": "create",
+      "type": "s3_bucket",
+      "name": "sightline-data",
+      "arn": "arn:aws:s3:::sightline-data"
+    },
+    {
+      "address": "aws_s3_bucket_policy.data",
+      "change": "create",
+      "type": "s3_bucket_policy",
+      "bucket": "sightline-data",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllowOtherAccount",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::222222222222:root"
+            },
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::sightline-data/*"
+          }
+        ]
+      }
+    },
+    {
+      "address": "aws_iam_role.app",
+      "change": "create",
+      "type": "iam_role",
+      "name": "app",
+      "arn": "arn:aws:iam::111111111111:role/app",
+      "assume_role_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.app_read",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-read",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadData",
+            "Effect": "Allow",
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::sightline-data/*"
+          }
+        ]
+      },
+      "role": "app"
+    },
+    {
+      "address": "aws_subnet.private",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-private",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-private"
+    },
+    {
+      "address": "aws_route_table.private",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-private",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "aws_internet_gateway.main",
+      "change": "create",
+      "type": "internet_gateway",
+      "id": "igw-main",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "aws_route.internet",
+      "change": "create",
+      "type": "route",
+      "route_table": "rtb-private",
+      "destination": "0.0.0.0/0",
+      "target_kind": "internet_gateway",
+      "target": "igw-main"
+    }
+  ]
+}

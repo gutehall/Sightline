@@ -1,0 +1,106 @@
+// Package graph is the normalized resource graph. It mirrors schemas/graph.schema.json.
+package graph
+
+import "encoding/json"
+
+// Version is the graph schema version.
+const Version = 1
+
+// Resource types in the v1 set.
+const (
+	TypeS3Bucket           = "s3_bucket"
+	TypeS3BucketPolicy     = "s3_bucket_policy"
+	TypeIAMRole            = "iam_role"
+	TypeIAMPolicy          = "iam_policy"
+	TypeIAMPolicyAttach    = "iam_policy_attachment"
+	TypeSecurityGroup      = "security_group"
+	TypeSecurityGroupRule  = "security_group_rule"
+	TypeSubnet             = "subnet"
+	TypeRouteTable         = "route_table"
+	TypeRoute              = "route"
+	TypeNATGateway         = "nat_gateway"
+	TypeInternetGateway    = "internet_gateway"
+	TypeVPCGatewayEndpoint = "vpc_gateway_endpoint"
+)
+
+// Route target kinds.
+const (
+	TargetInternetGateway = "internet_gateway"
+	TargetNATGateway      = "nat_gateway"
+	TargetGatewayEndpoint = "vpc_gateway_endpoint"
+	TargetLocal           = "local"
+	TargetOther           = "other"
+)
+
+// Graph is the loader output that later commands read.
+type Graph struct {
+	Version   int        `json:"version"`
+	Source    Source     `json:"source"`
+	SCP       RawPolicy  `json:"scp,omitempty"`
+	Resources []Resource `json:"resources"`
+	Skipped   []Skipped  `json:"skipped,omitempty"`
+}
+
+// Source says which input produced the graph.
+type Source struct {
+	Kind string `json:"kind"`
+}
+
+// Skipped names a resource type outside the v1 set. It is not a node.
+type Skipped struct {
+	Address string `json:"address"`
+	Type    string `json:"type"`
+}
+
+// RawPolicy is a policy document kept as JSON.
+type RawPolicy = json.RawMessage
+
+// SGRule is one security group rule.
+type SGRule struct {
+	Direction     string   `json:"direction"`
+	Protocol      string   `json:"protocol"`
+	FromPort      *int     `json:"from_port,omitempty"`
+	ToPort        *int     `json:"to_port,omitempty"`
+	CIDRBlocks    []string `json:"cidr_blocks,omitempty"`
+	IPv6CIDRs     []string `json:"ipv6_cidr_blocks,omitempty"`
+	SecurityGroup []string `json:"security_groups,omitempty"`
+	PrefixLists   []string `json:"prefix_list_ids,omitempty"`
+}
+
+// Resource is one graph node. Which fields are set depends on Type.
+type Resource struct {
+	Address string `json:"address"`
+	Change  string `json:"change,omitempty"`
+	Type    string `json:"type"`
+
+	Name      string `json:"name,omitempty"`
+	ARN       string `json:"arn,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Region    string `json:"region,omitempty"`
+	AccountID string `json:"account_id,omitempty"`
+
+	Bucket              string    `json:"bucket,omitempty"`
+	Policy              RawPolicy `json:"policy,omitempty"`
+	AssumeRolePolicy    RawPolicy `json:"assume_role_policy,omitempty"`
+	PermissionsBoundary string    `json:"permissions_boundary,omitempty"`
+	Role                string    `json:"role,omitempty"`
+	PolicyARN           string    `json:"policy_arn,omitempty"`
+
+	VPCID            string   `json:"vpc_id,omitempty"`
+	CIDRBlock        string   `json:"cidr_block,omitempty"`
+	AvailabilityZone string   `json:"availability_zone,omitempty"`
+	RouteTable       string   `json:"route_table,omitempty"`
+	Subnets          []string `json:"subnets,omitempty"`
+	Subnet           string   `json:"subnet,omitempty"`
+
+	Destination string `json:"destination,omitempty"`
+	TargetKind  string `json:"target_kind,omitempty"`
+	Target      string `json:"target,omitempty"`
+
+	Service     string   `json:"service,omitempty"`
+	RouteTables []string `json:"route_tables,omitempty"`
+
+	SecurityGroup string   `json:"security_group,omitempty"`
+	Rule          *SGRule  `json:"rule,omitempty"`
+	Rules         []SGRule `json:"rules,omitempty"`
+}
