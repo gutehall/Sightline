@@ -12,7 +12,7 @@
         "subnet:aws_subnet.private",
         "route-table:aws_route_table.private",
         "route:aws_route.tgw",
-        "unknown:route to a Transit Gateway tgw-0abc is not modeled"
+        "unknown:Transit Gateway tgw-0abc is not in the plan"
       ]
     }
   ]

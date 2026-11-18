@@ -2,18 +2,32 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/graph.schema.json",
   "title": "Sightline normalized graph",
-  "description": "v1 resource set: docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
+  "description": "v1 resource set (plus Transit Gateway nodes): docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "source", "resources"],
+  "required": [
+    "version",
+    "source",
+    "resources"
+  ],
   "properties": {
-    "version": { "const": 1 },
+    "version": {
+      "const": 1
+    },
     "source": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind"],
+      "required": [
+        "kind"
+      ],
       "properties": {
-        "kind": { "enum": ["terraform", "cloudformation", "cdk"] }
+        "kind": {
+          "enum": [
+            "terraform",
+            "cloudformation",
+            "cdk"
+          ]
+        }
       }
     },
     "scp": {
@@ -22,7 +36,9 @@
     },
     "resources": {
       "type": "array",
-      "items": { "$ref": "#/$defs/resource" }
+      "items": {
+        "$ref": "#/$defs/resource"
+      }
     },
     "skipped": {
       "description": "Resource types outside the v1 set. Named, not modeled.",
@@ -30,229 +46,675 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["address", "type"],
+        "required": [
+          "address",
+          "type"
+        ],
         "properties": {
-          "address": { "$ref": "common.schema.json#/$defs/safeString" },
-          "type": { "$ref": "common.schema.json#/$defs/safeString" }
+          "address": {
+            "$ref": "common.schema.json#/$defs/safeString"
+          },
+          "type": {
+            "$ref": "common.schema.json#/$defs/safeString"
+          }
         }
       }
     }
   },
   "$defs": {
-    "str": { "$ref": "common.schema.json#/$defs/safeString" },
-    "change": { "enum": ["create", "update", "delete", "no-op"] },
+    "str": {
+      "$ref": "common.schema.json#/$defs/safeString"
+    },
+    "change": {
+      "enum": [
+        "create",
+        "update",
+        "delete",
+        "no-op"
+      ]
+    },
     "base": {
       "type": "object",
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        }
       }
     },
     "resource": {
       "oneOf": [
-        { "$ref": "#/$defs/s3Bucket" },
-        { "$ref": "#/$defs/s3BucketPolicy" },
-        { "$ref": "#/$defs/iamRole" },
-        { "$ref": "#/$defs/iamPolicy" },
-        { "$ref": "#/$defs/iamPolicyAttachment" },
-        { "$ref": "#/$defs/securityGroup" },
-        { "$ref": "#/$defs/securityGroupRule" },
-        { "$ref": "#/$defs/subnet" },
-        { "$ref": "#/$defs/routeTable" },
-        { "$ref": "#/$defs/route" },
-        { "$ref": "#/$defs/natGateway" },
-        { "$ref": "#/$defs/internetGateway" },
-        { "$ref": "#/$defs/vpcGatewayEndpoint" }
+        {
+          "$ref": "#/$defs/s3Bucket"
+        },
+        {
+          "$ref": "#/$defs/s3BucketPolicy"
+        },
+        {
+          "$ref": "#/$defs/iamRole"
+        },
+        {
+          "$ref": "#/$defs/iamPolicy"
+        },
+        {
+          "$ref": "#/$defs/iamPolicyAttachment"
+        },
+        {
+          "$ref": "#/$defs/securityGroup"
+        },
+        {
+          "$ref": "#/$defs/securityGroupRule"
+        },
+        {
+          "$ref": "#/$defs/subnet"
+        },
+        {
+          "$ref": "#/$defs/routeTable"
+        },
+        {
+          "$ref": "#/$defs/route"
+        },
+        {
+          "$ref": "#/$defs/natGateway"
+        },
+        {
+          "$ref": "#/$defs/internetGateway"
+        },
+        {
+          "$ref": "#/$defs/vpcGatewayEndpoint"
+        },
+        {
+          "$ref": "#/$defs/transitGateway"
+        },
+        {
+          "$ref": "#/$defs/transitGatewayAttachment"
+        },
+        {
+          "$ref": "#/$defs/transitGatewayRouteTable"
+        },
+        {
+          "$ref": "#/$defs/transitGatewayRoute"
+        }
       ]
     },
     "s3Bucket": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "s3_bucket" },
-        "name": { "$ref": "#/$defs/str" },
-        "arn": { "$ref": "#/$defs/str" },
-        "region": { "$ref": "#/$defs/str" },
-        "account_id": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "s3_bucket"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "arn": {
+          "$ref": "#/$defs/str"
+        },
+        "region": {
+          "$ref": "#/$defs/str"
+        },
+        "account_id": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "s3BucketPolicy": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type", "bucket", "policy"],
+      "required": [
+        "address",
+        "type",
+        "bucket",
+        "policy"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "s3_bucket_policy" },
-        "bucket": { "$ref": "#/$defs/str" },
-        "policy": { "$ref": "common.schema.json#/$defs/policyDocument" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "s3_bucket_policy"
+        },
+        "bucket": {
+          "$ref": "#/$defs/str"
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        }
       }
     },
     "iamRole": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "iam_role" },
-        "name": { "$ref": "#/$defs/str" },
-        "arn": { "$ref": "#/$defs/str" },
-        "account_id": { "$ref": "#/$defs/str" },
-        "assume_role_policy": { "$ref": "common.schema.json#/$defs/policyDocument" },
-        "permissions_boundary": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "iam_role"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "arn": {
+          "$ref": "#/$defs/str"
+        },
+        "account_id": {
+          "$ref": "#/$defs/str"
+        },
+        "assume_role_policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        },
+        "permissions_boundary": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "iamPolicy": {
       "description": "Identity policy: managed, or inline on a role.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type", "policy"],
+      "required": [
+        "address",
+        "type",
+        "policy"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "iam_policy" },
-        "name": { "$ref": "#/$defs/str" },
-        "arn": { "$ref": "#/$defs/str" },
-        "role": { "$ref": "#/$defs/str" },
-        "policy": { "$ref": "common.schema.json#/$defs/policyDocument" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "iam_policy"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "arn": {
+          "$ref": "#/$defs/str"
+        },
+        "role": {
+          "$ref": "#/$defs/str"
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        }
       }
     },
     "iamPolicyAttachment": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type", "role", "policy_arn"],
+      "required": [
+        "address",
+        "type",
+        "role",
+        "policy_arn"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "iam_policy_attachment" },
-        "role": { "$ref": "#/$defs/str" },
-        "policy_arn": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "iam_policy_attachment"
+        },
+        "role": {
+          "$ref": "#/$defs/str"
+        },
+        "policy_arn": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "sgRule": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["direction", "protocol"],
+      "required": [
+        "direction",
+        "protocol"
+      ],
       "properties": {
-        "direction": { "enum": ["ingress", "egress"] },
-        "protocol": { "$ref": "#/$defs/str" },
-        "from_port": { "type": "integer" },
-        "to_port": { "type": "integer" },
-        "cidr_blocks": { "type": "array", "items": { "$ref": "#/$defs/str" } },
-        "ipv6_cidr_blocks": { "type": "array", "items": { "$ref": "#/$defs/str" } },
-        "security_groups": { "type": "array", "items": { "$ref": "#/$defs/str" } },
-        "prefix_list_ids": { "type": "array", "items": { "$ref": "#/$defs/str" } }
+        "direction": {
+          "enum": [
+            "ingress",
+            "egress"
+          ]
+        },
+        "protocol": {
+          "$ref": "#/$defs/str"
+        },
+        "from_port": {
+          "type": "integer"
+        },
+        "to_port": {
+          "type": "integer"
+        },
+        "cidr_blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "ipv6_cidr_blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "security_groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "prefix_list_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        }
       }
     },
     "securityGroup": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "security_group" },
-        "id": { "$ref": "#/$defs/str" },
-        "vpc_id": { "$ref": "#/$defs/str" },
-        "rules": { "type": "array", "items": { "$ref": "#/$defs/sgRule" } }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "security_group"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sgRule"
+          }
+        }
       }
     },
     "securityGroupRule": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type", "security_group", "rule"],
+      "required": [
+        "address",
+        "type",
+        "security_group",
+        "rule"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "security_group_rule" },
-        "security_group": { "$ref": "#/$defs/str" },
-        "rule": { "$ref": "#/$defs/sgRule" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "security_group_rule"
+        },
+        "security_group": {
+          "$ref": "#/$defs/str"
+        },
+        "rule": {
+          "$ref": "#/$defs/sgRule"
+        }
       }
     },
     "subnet": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "subnet" },
-        "id": { "$ref": "#/$defs/str" },
-        "vpc_id": { "$ref": "#/$defs/str" },
-        "cidr_block": { "$ref": "#/$defs/str" },
-        "availability_zone": { "$ref": "#/$defs/str" },
-        "route_table": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "subnet"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "cidr_block": {
+          "$ref": "#/$defs/str"
+        },
+        "availability_zone": {
+          "$ref": "#/$defs/str"
+        },
+        "route_table": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "routeTable": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "route_table" },
-        "id": { "$ref": "#/$defs/str" },
-        "vpc_id": { "$ref": "#/$defs/str" },
-        "subnets": { "type": "array", "items": { "$ref": "#/$defs/str" } }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "route_table"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "subnets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        }
       }
     },
     "route": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type", "route_table", "destination"],
+      "required": [
+        "address",
+        "type",
+        "route_table",
+        "destination"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "route" },
-        "route_table": { "$ref": "#/$defs/str" },
-        "destination": { "$ref": "#/$defs/str" },
-        "target_kind": { "enum": ["internet_gateway", "nat_gateway", "vpc_gateway_endpoint", "local", "other"] },
-        "target": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "route"
+        },
+        "route_table": {
+          "$ref": "#/$defs/str"
+        },
+        "destination": {
+          "$ref": "#/$defs/str"
+        },
+        "target_kind": {
+          "enum": [
+            "internet_gateway",
+            "nat_gateway",
+            "vpc_gateway_endpoint",
+            "transit_gateway",
+            "local",
+            "other"
+          ]
+        },
+        "target": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "natGateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "nat_gateway" },
-        "id": { "$ref": "#/$defs/str" },
-        "subnet": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "nat_gateway"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "subnet": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "internetGateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "internet_gateway" },
-        "id": { "$ref": "#/$defs/str" },
-        "vpc_id": { "$ref": "#/$defs/str" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "internet_gateway"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        }
       }
     },
     "vpcGatewayEndpoint": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["address", "type"],
+      "required": [
+        "address",
+        "type"
+      ],
       "properties": {
-        "address": { "$ref": "#/$defs/str" },
-        "change": { "$ref": "#/$defs/change" },
-        "type": { "const": "vpc_gateway_endpoint" },
-        "id": { "$ref": "#/$defs/str" },
-        "vpc_id": { "$ref": "#/$defs/str" },
-        "service": { "$ref": "#/$defs/str" },
-        "route_tables": { "type": "array", "items": { "$ref": "#/$defs/str" } },
-        "policy": { "$ref": "common.schema.json#/$defs/policyDocument" }
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "vpc_gateway_endpoint"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "service": {
+          "$ref": "#/$defs/str"
+        },
+        "route_tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        }
+      }
+    },
+    "transitGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "transit_gateway"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "default_route_table_association": {
+          "type": "boolean"
+        },
+        "default_route_table_propagation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "transitGatewayAttachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "transit_gateway_attachment"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "transit_gateway": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "subnets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "route_table": {
+          "$ref": "#/$defs/str"
+        }
+      }
+    },
+    "transitGatewayRouteTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "transit_gateway_route_table"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "transit_gateway": {
+          "$ref": "#/$defs/str"
+        }
+      }
+    },
+    "transitGatewayRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type",
+        "route_table",
+        "destination"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "transit_gateway_route"
+        },
+        "route_table": {
+          "$ref": "#/$defs/str"
+        },
+        "destination": {
+          "$ref": "#/$defs/str"
+        },
+        "attachment": {
+          "$ref": "#/$defs/str"
+        },
+        "blackhole": {
+          "type": "boolean"
+        }
       }
     }
   }

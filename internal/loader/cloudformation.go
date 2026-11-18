@@ -156,6 +156,7 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 	g := &graph.Graph{Version: graph.Version, Source: graph.Source{Kind: source}, Resources: []graph.Resource{}}
 	rep := &Report{}
 	subnetRT := map[string]string{} // subnet ref -> route table ref, from associations
+	tgwAssoc := map[string]string{} // attachment ref -> Transit Gateway route table ref
 	igwVPC := map[string]string{}   // igw ref -> vpc, from gateway attachments
 
 	for _, id := range logicals {
@@ -181,6 +182,11 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 		case "AWS::EC2::SubnetRouteTableAssociation":
 			subnetRT[a.str("SubnetId")] = a.str("RouteTableId")
 			continue
+		case "AWS::EC2::TransitGatewayRouteTableAssociation":
+			tgwAssoc[a.str("TransitGatewayAttachmentId")] = a.str("TransitGatewayRouteTableId")
+			continue
+		case "AWS::EC2::TransitGatewayRouteTablePropagation":
+			continue // see the Terraform loader: only VPC CIDR routes, other attachment kinds are not modeled
 		case "AWS::EC2::VPCGatewayAttachment":
 			if gw := a.str("InternetGatewayId"); gw != "" {
 				igwVPC[gw] = a.str("VpcId")
@@ -217,6 +223,10 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 		case graph.TypeInternetGateway:
 			if vpc, ok := igwVPC[n.ID]; ok {
 				n.VPCID = vpc
+			}
+		case graph.TypeTransitGatewayAttachment:
+			if rt, ok := tgwAssoc[n.ID]; ok {
+				n.RouteTable = rt
 			}
 		}
 	}
@@ -342,15 +352,36 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 			n.TargetKind, n.Target = graph.TargetNATGateway, a.str("NatGatewayId")
 		case a.str("VpcEndpointId") != "":
 			n.TargetKind, n.Target = graph.TargetGatewayEndpoint, a.str("VpcEndpointId")
+		case a.str("TransitGatewayId") != "":
+			n.TargetKind, n.Target = graph.TargetTransitGateway, a.str("TransitGatewayId")
 		default:
 			n.TargetKind = graph.TargetOther
-			for _, k := range []string{"TransitGatewayId", "VpcPeeringConnectionId", "NetworkInterfaceId", "EgressOnlyInternetGatewayId", "CarrierGatewayId", "LocalGatewayId", "InstanceId"} {
+			for _, k := range []string{"VpcPeeringConnectionId", "NetworkInterfaceId", "EgressOnlyInternetGatewayId", "CarrierGatewayId", "LocalGatewayId", "InstanceId"} {
 				if v := a.str(k); v != "" {
 					n.Target = v
 					break
 				}
 			}
 		}
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::TransitGateway":
+		n := base(graph.TypeTransitGateway)
+		n.ID = key
+		n.DefaultAssociation = cfnEnabled(a, "DefaultRouteTableAssociation")
+		n.DefaultPropagation = cfnEnabled(a, "DefaultRouteTablePropagation")
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::TransitGatewayAttachment":
+		n := base(graph.TypeTransitGatewayAttachment)
+		n.ID, n.TransitGateway, n.VPCID, n.Subnets = key, a.str("TransitGatewayId"), a.str("VpcId"), a.strs("SubnetIds")
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::TransitGatewayRouteTable":
+		n := base(graph.TypeTransitGatewayRouteTable)
+		n.ID, n.TransitGateway = key, a.str("TransitGatewayId")
+		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::TransitGatewayRoute":
+		n := base(graph.TypeTransitGatewayRoute)
+		n.RouteTable, n.Destination, n.Attachment = a.str("TransitGatewayRouteTableId"), a.str("DestinationCidrBlock"), a.str("TransitGatewayAttachmentId")
+		n.Blackhole = a.str("Blackhole") == "true" || a["Blackhole"] == true
 		return []graph.Resource{n}, true, nil
 	case "AWS::EC2::NatGateway":
 		n := base(graph.TypeNATGateway)
@@ -379,6 +410,12 @@ func (c *cfnCtx) isType(ref, cfnType string) bool {
 		}
 	}
 	return false
+}
+
+// cfnEnabled reads a CloudFormation "enable"/"disable" property. Absent means the default: enable.
+func cfnEnabled(a attrs, k string) *bool {
+	v := a.str(k) != "disable"
+	return &v
 }
 
 func cfnRule(direction string, a attrs) graph.SGRule {

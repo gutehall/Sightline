@@ -21,6 +21,11 @@ const (
 	TypeNATGateway         = "nat_gateway"
 	TypeInternetGateway    = "internet_gateway"
 	TypeVPCGatewayEndpoint = "vpc_gateway_endpoint"
+
+	TypeTransitGateway           = "transit_gateway"
+	TypeTransitGatewayAttachment = "transit_gateway_attachment"
+	TypeTransitGatewayRouteTable = "transit_gateway_route_table"
+	TypeTransitGatewayRoute      = "transit_gateway_route"
 )
 
 // Route target kinds.
@@ -28,6 +33,7 @@ const (
 	TargetInternetGateway = "internet_gateway"
 	TargetNATGateway      = "nat_gateway"
 	TargetGatewayEndpoint = "vpc_gateway_endpoint"
+	TargetTransitGateway  = "transit_gateway"
 	TargetLocal           = "local"
 	TargetOther           = "other"
 )
@@ -99,6 +105,15 @@ type Resource struct {
 
 	Service     string   `json:"service,omitempty"`
 	RouteTables []string `json:"route_tables,omitempty"`
+
+	// Transit Gateway. An attachment lists the subnets it sits in (Subnets) and the Transit
+	// Gateway route table it is associated with (RouteTable). A route in a Transit Gateway route
+	// table names its route table (RouteTable) and the attachment it sends traffic to (Attachment).
+	TransitGateway     string `json:"transit_gateway,omitempty"`
+	Attachment         string `json:"attachment,omitempty"`
+	Blackhole          bool   `json:"blackhole,omitempty"`
+	DefaultAssociation *bool  `json:"default_route_table_association,omitempty"`
+	DefaultPropagation *bool  `json:"default_route_table_propagation,omitempty"`
 
 	SecurityGroup string   `json:"security_group,omitempty"`
 	Rule          *SGRule  `json:"rule,omitempty"`

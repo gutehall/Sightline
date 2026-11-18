@@ -132,7 +132,7 @@ func requiredMissing(r *graph.Resource) string {
 		return need("role", r.Role, "policy_arn", r.PolicyARN)
 	case graph.TypeSecurityGroupRule:
 		return need("security_group", r.SecurityGroup, "rule", r.Rule)
-	case graph.TypeRoute:
+	case graph.TypeRoute, graph.TypeTransitGatewayRoute:
 		return need("route_table", r.RouteTable, "destination", r.Destination)
 	}
 	return ""

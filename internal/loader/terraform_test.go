@@ -35,7 +35,7 @@ func normalize(t *testing.T, v any) any {
 }
 
 func TestFixturesMatchGoldenGraphs(t *testing.T) {
-	for _, name := range []string{"passing", "failing", "secret"} {
+	for _, name := range []string{"passing", "failing", "secret", "tgw-egress"} {
 		t.Run(name, func(t *testing.T) {
 			g, _, err := LoadTerraformPlan(filepath.Join(fixtures, name, "plan.json"))
 			if err != nil {

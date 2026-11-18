@@ -44,3 +44,7 @@ Golden verdicts are `test/golden/path-*.verdict.json`.
 - `firewall/`: the default route goes to a `vpce-` endpoint that is not a gateway endpoint in the plan (a firewall or interface endpoint). Unknown.
 
 `Finding.Proves(result)` is what a rule that requires a proof calls; unknown never proves anything.
+
+## Transit Gateway
+
+`tgw-egress/`: a spoke subnet whose default route goes to a Transit Gateway. The spoke attachment is associated with a Transit Gateway route table whose default route goes to an egress VPC attachment, whose subnet routes to a NAT gateway and then an internet gateway. Reachable. The evidence lists every hop. `tgw/` (a route to a Transit Gateway that is not in the plan) stays unknown.

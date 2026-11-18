@@ -19,7 +19,7 @@ const scp = () => read("./fixtures/passing/scp.json");
 const byType = (g, t) => g.resources.filter((r) => r.type === t);
 
 test("golden graphs validate against the graph schema", () => {
-  for (const n of ["passing", "failing", "secret", "cfn-passing", "cfn-failing", "cdk-passing"]) { const g = read(`./golden/${n}.graph.json`); assert.ok(validate(g), `${n}: ${JSON.stringify(validate.errors)}`); }
+  for (const n of ["passing", "failing", "secret", "cfn-passing", "cfn-failing", "cdk-passing", "tgw-egress"]) { const g = read(`./golden/${n}.graph.json`); assert.ok(validate(g), `${n}: ${JSON.stringify(validate.errors)}`); }
 });
 
 test("a graph with the SCP attached validates", () => {
@@ -64,7 +64,7 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "review-passing", "review-failing", "review-rules-failing", "rules-passing", "rules-failing"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "path-tgw-egress", "review-passing", "review-failing", "review-rules-failing", "rules-passing", "rules-failing"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");

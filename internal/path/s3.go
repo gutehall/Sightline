@@ -31,6 +31,12 @@ type index struct {
 	nats      map[string]graph.Resource
 	igws      map[string]graph.Resource
 	subnetBy  map[string]graph.Resource
+
+	tgws      map[string]graph.Resource
+	tgwAtts   map[string]graph.Resource
+	tgwTables map[string]graph.Resource
+	tgwRoutes map[string][]graph.Resource // by Transit Gateway route table
+	tgwOpaque bool                        // the plan has Transit Gateway attachments of kinds the model does not read
 }
 
 func build(g *graph.Graph) *index {
@@ -41,6 +47,18 @@ func build(g *graph.Graph) *index {
 		nats:      map[string]graph.Resource{},
 		igws:      map[string]graph.Resource{},
 		subnetBy:  map[string]graph.Resource{},
+
+		tgws:      map[string]graph.Resource{},
+		tgwAtts:   map[string]graph.Resource{},
+		tgwTables: map[string]graph.Resource{},
+		tgwRoutes: map[string][]graph.Resource{},
+	}
+	for _, sk := range g.Skipped {
+		t := strings.ToLower(sk.Type)
+		if strings.Contains(t, "transit_gateway") || strings.Contains(t, "transitgateway") ||
+			strings.Contains(t, "vpn") || strings.HasPrefix(t, "aws_dx_") || strings.Contains(t, "direct_connect") || strings.Contains(t, "directconnect") {
+			ix.tgwOpaque = true
+		}
 	}
 	put := func(m map[string]graph.Resource, r graph.Resource) {
 		for _, k := range []string{r.ID, r.Address} {
@@ -65,11 +83,23 @@ func build(g *graph.Graph) *index {
 			put(ix.nats, r)
 		case graph.TypeInternetGateway:
 			put(ix.igws, r)
+		case graph.TypeTransitGateway:
+			put(ix.tgws, r)
+		case graph.TypeTransitGatewayAttachment:
+			put(ix.tgwAtts, r)
+		case graph.TypeTransitGatewayRouteTable:
+			put(ix.tgwTables, r)
 		}
 	}
 	for _, r := range g.Resources {
-		if r.Change != "delete" && r.Type == graph.TypeRoute {
+		if r.Change == "delete" {
+			continue
+		}
+		switch r.Type {
+		case graph.TypeRoute:
 			ix.routes[r.RouteTable] = append(ix.routes[r.RouteTable], r)
+		case graph.TypeTransitGatewayRoute:
+			ix.tgwRoutes[r.RouteTable] = append(ix.tgwRoutes[r.RouteTable], r)
 		}
 	}
 	return ix
@@ -158,6 +188,8 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 	switch def.TargetKind {
 	case graph.TargetNATGateway:
 		return ix.viaNAT(def, hops)
+	case graph.TargetTransitGateway:
+		return ix.viaTGW(s, def, hops)
 	case graph.TargetInternetGateway:
 		if _, ok := ix.igws[def.Target]; !ok {
 			return verdict.Unknown, append(hops, "unknown:internet gateway "+def.Target+" is not in the plan")
@@ -232,7 +264,8 @@ func defaultRouteOf(routes []graph.Resource) (graph.Resource, bool) {
 // the default-route logic, which runs only when no gateway endpoint route for S3 wins.
 func unmodeledRoute(routes []graph.Resource) (graph.Resource, bool) {
 	for _, r := range routes {
-		if r.TargetKind == graph.TargetOther && r.Destination != defaultRoute && !privateDestination(r.Destination) {
+		unmodeled := r.TargetKind == graph.TargetOther || r.TargetKind == graph.TargetTransitGateway
+		if unmodeled && r.Destination != defaultRoute && !privateDestination(r.Destination) {
 			return r, true
 		}
 	}
@@ -257,6 +290,9 @@ func privateDestination(dest string) bool {
 // unmodeledReason names a route target the model does not understand.
 func unmodeledReason(r graph.Resource) string {
 	what := "a target"
+	if r.TargetKind == graph.TargetTransitGateway {
+		what = "a Transit Gateway"
+	}
 	switch t := r.Target; {
 	case strings.HasPrefix(t, "tgw-"):
 		what = "a Transit Gateway"
@@ -357,4 +393,135 @@ func InternetFacing(g *graph.Graph) []InternetSubnet {
 		}
 	}
 	return out
+}
+
+// viaTGW follows a default route to a Transit Gateway: the subnet's VPC attachment, the Transit
+// Gateway route table that attachment is associated with, that table's default route, and the
+// egress attachment it names. The path continues from a subnet of the egress attachment, which
+// must reach the internet through a NAT gateway and an internet gateway. A gateway endpoint on the
+// way does not count: gateway endpoints do not serve traffic that arrives through a Transit
+// Gateway. Whatever the plan does not describe leaves the result unknown.
+func (ix *index) viaTGW(src graph.Resource, def graph.Resource, hops []string) (string, []string) {
+	tgw, ok := ix.tgws[def.Target]
+	if !ok {
+		return verdict.Unknown, append(hops, "unknown:Transit Gateway "+def.Target+" is not in the plan")
+	}
+	hops = append(hops, "transit-gateway:"+tgw.Address)
+	if src.VPCID == "" {
+		return verdict.Unknown, append(hops, "unknown:the subnet's VPC is not in the plan, so its Transit Gateway attachment cannot be found")
+	}
+	att, ok := ix.attachmentOf(tgw, src.VPCID)
+	if !ok {
+		return verdict.Unknown, append(hops, "unknown:no attachment of VPC "+src.VPCID+" to the Transit Gateway is in the plan")
+	}
+	hops = append(hops, "tgw-attachment:"+att.Address)
+
+	if att.RouteTable == "" {
+		if tgw.DefaultAssociation != nil && !*tgw.DefaultAssociation {
+			return verdict.Unreachable, append(hops, "missing:association of the attachment with a Transit Gateway route table (the default association is disabled)")
+		}
+		return verdict.Unknown, append(hops, "unknown:the attachment uses the Transit Gateway's default route table, which the plan does not describe")
+	}
+	rt, ok := ix.tgwTables[att.RouteTable]
+	if !ok {
+		return verdict.Unknown, append(hops, "unknown:Transit Gateway route table "+att.RouteTable+" is not in the plan")
+	}
+	hops = append(hops, "tgw-route-table:"+rt.Address)
+
+	var route graph.Resource
+	found := false
+	for _, k := range []string{rt.ID, rt.Address} {
+		for _, r := range ix.tgwRoutes[k] {
+			if r.Destination == defaultRoute {
+				route, found = r, true
+			}
+		}
+	}
+	if !found {
+		if ix.tgwOpaque {
+			return verdict.Unknown, append(hops, "unknown:the plan has Transit Gateway attachments of kinds that are not modeled (peering, VPN, Direct Connect) which may add routes")
+		}
+		return verdict.Unreachable, append(hops, "missing:default route in the Transit Gateway route table")
+	}
+	hops = append(hops, "tgw-route:"+route.Address)
+	if route.Blackhole {
+		return verdict.Unreachable, append(hops, "missing:the default route in the Transit Gateway route table is a blackhole")
+	}
+	egress, ok := ix.tgwAtts[route.Attachment]
+	if !ok {
+		return verdict.Unknown, append(hops, "unknown:the route's attachment "+route.Attachment+" is not in the plan")
+	}
+	hops = append(hops, "tgw-attachment:"+egress.Address)
+	if len(egress.Subnets) == 0 {
+		return verdict.Unknown, append(hops, "unknown:the egress attachment's subnets are not in the plan")
+	}
+
+	results := map[string]int{}
+	evidence := hops
+	for _, id := range egress.Subnets {
+		sub, ok := ix.subnetBy[id]
+		if !ok {
+			results[verdict.Unknown]++
+			evidence = append(evidence, "unknown:egress subnet "+id+" is not in the plan")
+			continue
+		}
+		r, ev := ix.egressSubnet(sub)
+		results[r]++
+		evidence = append(evidence, ev...)
+	}
+	switch {
+	case results[verdict.Reachable] == len(egress.Subnets):
+		return verdict.Reachable, evidence
+	case results[verdict.Unreachable] == len(egress.Subnets):
+		return verdict.Unreachable, evidence
+	}
+	if !hasUnknown(evidence) {
+		evidence = append(evidence, "unknown:the egress attachment's subnets do not all reach S3")
+	}
+	return verdict.Unknown, evidence
+}
+
+func (ix *index) attachmentOf(tgw graph.Resource, vpc string) (graph.Resource, bool) {
+	for _, a := range ix.tgwAtts {
+		if (a.TransitGateway == tgw.ID || a.TransitGateway == tgw.Address) && a.VPCID == vpc {
+			return a, true
+		}
+	}
+	return graph.Resource{}, false
+}
+
+// egressSubnet follows traffic that arrived through a Transit Gateway into a subnet of the egress
+// VPC: its default route must go to a NAT gateway whose subnet routes to an internet gateway.
+func (ix *index) egressSubnet(sub graph.Resource) (string, []string) {
+	hops := []string{"egress-subnet:" + sub.Address}
+	if sub.RouteTable == "" {
+		return verdict.Unknown, append(hops, "unknown:the egress subnet has no route table in the plan")
+	}
+	rt, ok := ix.tables[sub.RouteTable]
+	if !ok {
+		return verdict.Unknown, append(hops, "unknown:route table "+sub.RouteTable+" is not in the plan")
+	}
+	hops = append(hops, "route-table:"+rt.Address)
+	routes := ix.routesOf(rt)
+	for _, r := range routes {
+		if r.TargetKind == graph.TargetGatewayEndpoint {
+			hops = append(hops, "note:gateway endpoint "+r.Target+" does not serve traffic that arrives through a Transit Gateway")
+			break
+		}
+	}
+	if r, ok := unmodeledRoute(routes); ok {
+		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
+	}
+	def, ok := defaultRouteOf(routes)
+	if !ok {
+		return verdict.Unreachable, append(hops, "missing:default route in the egress subnet's route table")
+	}
+	hops = append(hops, "route:"+def.Address)
+	switch def.TargetKind {
+	case graph.TargetNATGateway:
+		return ix.viaNAT(def, hops)
+	case graph.TargetTransitGateway:
+		return verdict.Unknown, append(hops, "unknown:a second Transit Gateway hop is not modeled")
+	}
+	return verdict.Unknown, append(hops, "unknown:"+unmodeledReason(def))
 }
