@@ -388,6 +388,16 @@ func TestAcceptanceWorkflowChecksBothFixturesAgainstAReleasedBinary(t *testing.T
 		"failing-cdk-synth-fails": "test/fixtures/cdk/failing",
 		"broken-plan-fails":       "broken.json",
 	}
+	// The v2 jobs run after a release, or by hand with include-v2.
+	v2Jobs := map[string]string{
+		"v2-passing-fixture-passes":   "",
+		"v2-failing-fixture-fails":    "test/fixtures/v2/failing/plan.json",
+		"v2-failing-cdk-synth-fails":  "test/fixtures/v2/cdk/failing",
+		"v2-failing-change-set-fails": "test/fixtures/v2/cloudformation/failing/changeset.json",
+	}
+	for name, plan := range v2Jobs {
+		expectFail[name] = plan
+	}
 	for name, plan := range expectFail {
 		job, ok := jobs[name]
 		if !ok {
@@ -459,7 +469,7 @@ func TestAcceptanceAfterAReleaseOnlyRunsForThisRepositorysOwnTagPush(t *testing.
 		"github.event.workflow_run.event == 'push'",
 		"github.event.workflow_run.head_repository.full_name == github.repository",
 	} {
-		if strings.Count(raw, want) != 4 {
+		if strings.Count(raw, want) != 8 {
 			t.Errorf("every job must require %q", want)
 		}
 	}
@@ -470,12 +480,12 @@ func TestAcceptanceJobsAssertTheExactExitCodeNotJustAFailure(t *testing.T) {
 	if strings.Contains(raw, "OUTCOME") {
 		t.Error("asserting only that the step failed also passes when the binary could not be installed")
 	}
-	for want, n := range map[string]int{`test "$EXIT_CODE" = 1`: 2, `test "$EXIT_CODE" = 2`: 1} {
+	for want, n := range map[string]int{`test "$EXIT_CODE" = 1`: 5, `test "$EXIT_CODE" = 2`: 1} {
 		if strings.Count(raw, want) != n {
 			t.Errorf("want %d x %q", n, want)
 		}
 	}
-	if strings.Count(raw, "token: ${{ github.token }}") != 4 {
+	if strings.Count(raw, "token: ${{ github.token }}") != 8 {
 		t.Error("every acceptance job must pass the workflow's own token so a private release can be downloaded")
 	}
 }
@@ -511,5 +521,31 @@ func TestInstallStepUsesTheTokenOnlyForTheDownloadAndOnlyWhenGiven(t *testing.T)
 	rec, _ = os.ReadFile(calls)
 	if !strings.Contains(string(rec), "curl-was-called") || strings.Contains(string(rec), "release download") {
 		t.Fatalf("calls: %s", rec)
+	}
+}
+
+func TestV2AcceptanceJobsNeedAV2ReleaseAndAreOptInByHand(t *testing.T) {
+	w := load(t, ".github/workflows/acceptance.yml")
+	in := get(w, "on", "workflow_dispatch", "inputs").(map[string]any)
+	if get(in, "include-v2", "required") == true || get(in, "include-v2", "default") != "false" {
+		t.Error("include-v2 must be optional and off by default: the release being tested may predate v2")
+	}
+	jobs := get(w, "jobs").(map[string]any)
+	for name, job := range jobs {
+		cond, _ := get(map[string]any{"j": job}, "j", "if").(string)
+		isV2 := strings.HasPrefix(name, "v2-")
+		if isV2 != strings.Contains(cond, "include-v2") {
+			t.Errorf("%s: the include-v2 condition belongs on exactly the v2 jobs", name)
+		}
+		if isV2 && strings.Contains(cond, "workflow_dispatch'  ||") {
+			t.Errorf("%s runs on every dispatch", name)
+		}
+	}
+	// A v2 failing job is told apart from a v2 install failure by its exact exit code.
+	raw := text(t, ".github/workflows/acceptance.yml")
+	for _, want := range []string{"test/fixtures/v2/failing/plan.json", "test/fixtures/v2/cdk/failing", "test/fixtures/v2/cloudformation/failing/changeset.json", "architect-v2.json"} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("acceptance does not reference %s", want)
+		}
 	}
 }

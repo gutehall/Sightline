@@ -251,3 +251,155 @@ func sorted(in []string) []string {
 	}
 	return out
 }
+
+// ---- the v2 gate ----
+
+var v2RulesFile = fx("rules", "architect-v2.json")
+
+var v2FailedRules = "app-decrypts,app-reads,app-reads-orders,app-reads-secret,no-cross-account,no-public-data"
+
+func v2Run(t *testing.T, input string, extra ...string) result {
+	t.Helper()
+	switch input {
+	case "terraform":
+		return sightline(t, append([]string{"review", fx("v2", extraShape(extra), "plan.json"), "--rules", v2RulesFile}, filtered(extra)...)...)
+	case "change set":
+		return sightline(t, append([]string{"review", fx("v2/cloudformation", extraShape(extra), "changeset.json"),
+			"--template", fx("v2/cloudformation", extraShape(extra), "template.json"), "--account-id", account, "--region", region, "--rules", v2RulesFile}, filtered(extra)...)...)
+	}
+	return sightline(t, append([]string{"review", fx("v2/cdk", extraShape(extra)), "--rules", v2RulesFile}, filtered(extra)...)...)
+}
+
+// extraShape and filtered split a shape name ("passing" or "failing") from flags.
+func extraShape(extra []string) string {
+	for _, e := range extra {
+		if e == "passing" || e == "failing" {
+			return e
+		}
+	}
+	return "passing"
+}
+
+func filtered(extra []string) []string {
+	var out []string
+	for _, e := range extra {
+		if e != "passing" && e != "failing" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+var inputs = []string{"terraform", "change set", "cdk"}
+
+func TestThePassingV2FixtureExitsZeroInAllThreeInputs(t *testing.T) {
+	for _, in := range inputs {
+		r := v2Run(t, in, "passing")
+		if r.code != 0 {
+			t.Fatalf("%s: exit %d\n%s", in, r.code, r.stderr)
+		}
+		if got := failedRules(t, r); len(got) != 0 {
+			t.Fatalf("%s: rules failed: %v", in, got)
+		}
+	}
+}
+
+func TestTheFailingV2FixtureExitsOneAndNamesTheRulesInAllThreeInputs(t *testing.T) {
+	for _, in := range inputs {
+		r := v2Run(t, in, "failing")
+		if r.code != 1 {
+			t.Fatalf("%s: exit %d, want 1\n%s", in, r.code, r.stderr)
+		}
+		if got := strings.Join(sorted(failedRules(t, r)), ","); got != v2FailedRules {
+			t.Fatalf("%s: failed rules = %s, want %s", in, got, v2FailedRules)
+		}
+		for _, id := range strings.Split(v2FailedRules, ",") {
+			if !strings.Contains(r.stdout, `"rule_id": "`+id+`"`) || !strings.Contains(r.stderr, "FAIL "+id+":") {
+				t.Fatalf("%s: rule %s is not named on stdout and stderr", in, id)
+			}
+		}
+	}
+}
+
+func TestTheV2VerdictCarriesTheDataActionsAndTheACLHop(t *testing.T) {
+	r := v2Run(t, "terraform", "passing")
+	var v struct {
+		Findings []struct {
+			Kind, Subject, Action, Result string
+			Evidence                      []string
+		}
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &v); err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{}
+	var path []string
+	for _, f := range v.Findings {
+		if f.Kind == "identity" && f.Result == "allow" && f.Subject == "arn:aws:iam::"+account+":role/app" {
+			allowed[f.Action] = true
+		}
+		if f.Kind == "path" && f.Result == "reachable" {
+			path = f.Evidence
+		}
+	}
+	for _, a := range []string{"s3:GetObject", "kms:Decrypt", "secretsmanager:GetSecretValue", "dynamodb:GetItem"} {
+		if !allowed[a] {
+			t.Errorf("no allow for %s", a)
+		}
+	}
+	if !strings.Contains(strings.Join(path, " "), "network-acl:") {
+		t.Errorf("the reachable path does not name the network ACL: %v", path)
+	}
+}
+
+func TestAV2PlanThatIsNotJSONExitsTwo(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "plan.json")
+	if err := os.WriteFile(p, []byte("this is not a plan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := sightline(t, "review", p, "--rules", v2RulesFile); r.code != 2 || r.stdout != "" {
+		t.Fatalf("exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+	bad := filepath.Join(dir, "policy.json")
+	if err := os.WriteFile(bad, []byte("nope"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--session-policy", "--rcp"} {
+		if r := sightline(t, "review", fx("v2/passing/plan.json"), "--rules", v2RulesFile, flag, bad); r.code != 2 || r.stdout != "" {
+			t.Fatalf("%s: exit %d stdout %q", flag, r.code, r.stdout)
+		}
+		if r := sightline(t, "review", fx("v2/passing/plan.json"), "--rules", v2RulesFile, flag, filepath.Join(dir, "missing.json")); r.code != 2 {
+			t.Fatalf("%s missing: exit %d", flag, r.code)
+		}
+	}
+}
+
+func TestV1VerdictsDidNotMove(t *testing.T) {
+	if r := sightline(t, "review", fx("passing", "plan.json"), "--rules", rulesFile); r.code != 0 {
+		t.Fatalf("v1 passing: exit %d\n%s", r.code, r.stderr)
+	}
+	r := sightline(t, "review", fx("failing", "plan.json"), "--rules", rulesFile)
+	if r.code != 1 || strings.Join(sorted(failedRules(t, r)), ",") != "app-reads,no-cross-account,no-public-data" {
+		t.Fatalf("v1 failing: exit %d, failed %v", r.code, failedRules(t, r))
+	}
+	// The v1 rule file on a v2 plan gives the v1 answer: the new resources add findings, not failures.
+	if r := sightline(t, "review", fx("v2/passing/plan.json"), "--rules", rulesFile); r.code != 0 {
+		t.Fatalf("v1 rules on the passing v2 plan: exit %d\n%s", r.code, r.stderr)
+	}
+}
+
+func TestAV2ReviewMakesNoAWSCallWithNoCredentials(t *testing.T) {
+	// sightline() runs with a clean environment: no AWS credentials, profile, or proxy. The binary
+	// links no AWS SDK and no network package (TestNeitherRunMakesAnAWSCall), so the v2 run cannot
+	// reach Organizations or anything else.
+	r := v2Run(t, "terraform", "passing", "--session-policy", fx("session", "allow-data.json"), "--rcp", fx("rcp", "deny-data.json"))
+	if r.code != 0 && r.code != 1 {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	for _, banned := range []string{"AWS_", "organizations", "Organizations", "http://", "https://"} {
+		if strings.Contains(r.stderr, banned) {
+			t.Fatalf("stderr mentions %q:\n%s", banned, r.stderr)
+		}
+	}
+}
