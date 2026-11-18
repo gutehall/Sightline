@@ -47,7 +47,7 @@ func LoadCloudFormationTemplate(templatePath string, opts CFNOptions) (*graph.Gr
 	if err != nil {
 		return nil, nil, err
 	}
-	return parseCloudFormation(data, nil, opts, "cloudformation")
+	return parseCloudFormation(data, nil, opts, "cloudformation", "")
 }
 
 // LoadCloudFormationChangeSet loads a change set (aws cloudformation describe-change-set JSON)
@@ -79,13 +79,13 @@ func ParseCloudFormationChangeSet(changeSet, template []byte, opts CFNOptions) (
 	for _, c := range *cs.Changes {
 		actions[c.ResourceChange.LogicalResourceID] = c.ResourceChange.Action
 	}
-	return parseCloudFormation(template, actions, opts, "cloudformation")
+	return parseCloudFormation(template, actions, opts, "cloudformation", "")
 }
 
 // ParseCloudFormationTemplate is LoadCloudFormationTemplate on bytes. source is the graph
 // source kind: "cloudformation" or "cdk".
 func ParseCloudFormationTemplate(template []byte, opts CFNOptions, source string) (*graph.Graph, *Report, error) {
-	return parseCloudFormation(template, nil, opts, source)
+	return parseCloudFormation(template, nil, opts, source, "")
 }
 
 // cfnChange maps a change set action to a graph change. ok is false for a removed resource.
@@ -111,7 +111,9 @@ type cfnCtx struct {
 	params map[string]any
 }
 
-func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions, source string) (*graph.Graph, *Report, error) {
+// parseCloudFormation builds the graph. prefix is put in front of every address and of every
+// id other nodes use to refer to a resource, so templates from several stacks cannot collide.
+func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions, source, prefix string) (*graph.Graph, *Report, error) {
 	var tpl cfnTemplate
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&tpl); err != nil {
 		return nil, nil, fmt.Errorf("%w: template must be JSON: %v", ErrInvalidPlan, err)
@@ -134,7 +136,7 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 	for _, id := range logicals {
 		r := res[id]
 		c.types[id] = r.Type
-		c.refs[id] = id
+		c.refs[id] = prefix + id
 		switch r.Type {
 		case "AWS::S3::Bucket":
 			if n, ok := r.Properties["BucketName"].(string); ok && n != "" {
@@ -158,6 +160,9 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 
 	for _, id := range logicals {
 		r := res[id]
+		if r.Type == "AWS::CDK::Metadata" {
+			continue // tooling metadata, not infrastructure
+		}
 		if hasSecret(id) || hasSecret(r.Type) {
 			return nil, nil, fmt.Errorf("%w: a logical id or type held a secret-shaped value", ErrInvalidPlan)
 		}
@@ -169,7 +174,7 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 		if r.Properties != nil {
 			props, _ = c.resolve(r.Properties).(map[string]any)
 		}
-		scrub(props, id, "properties", rep)
+		scrub(props, prefix+id, "properties", rep)
 		a := attrs(props)
 
 		switch r.Type {
@@ -183,20 +188,20 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 			continue
 		}
 
-		nodes, known, err := c.convert(id, r.Type, chg, a)
+		nodes, known, err := c.convert(id, prefix+id, r.Type, chg, a)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, id, err)
+			return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, prefix+id, err)
 		}
 		if !known {
-			g.Skipped = append(g.Skipped, graph.Skipped{Address: id, Type: r.Type})
+			g.Skipped = append(g.Skipped, graph.Skipped{Address: prefix + id, Type: r.Type})
 			continue
 		}
 		for i := range nodes {
 			if f := requiredMissing(&nodes[i]); f != "" {
-				if secretDroppedFor(rep, id) {
-					return nil, nil, fmt.Errorf("%w: %s: %w (%s)", ErrInvalidPlan, id, errSecretRequired, f)
+				if secretDroppedFor(rep, prefix+id) {
+					return nil, nil, fmt.Errorf("%w: %s: %w (%s)", ErrInvalidPlan, prefix+id, errSecretRequired, f)
 				}
-				return nil, nil, fmt.Errorf("%w: %s: required field %s is missing", ErrInvalidPlan, id, f)
+				return nil, nil, fmt.Errorf("%w: %s: required field %s is missing", ErrInvalidPlan, prefix+id, f)
 			}
 		}
 		g.Resources = append(g.Resources, nodes...)
@@ -235,9 +240,9 @@ func (c *cfnCtx) region() string {
 
 // convert maps one CloudFormation resource to graph nodes. known is false for a type that
 // is not modeled in v1 (it is skipped and named).
-func (c *cfnCtx) convert(id, typ, chg string, a attrs) (nodes []graph.Resource, known bool, err error) {
+func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Resource, known bool, err error) {
 	base := func(t string) graph.Resource {
-		return graph.Resource{Address: id, Change: chg, Type: t}
+		return graph.Resource{Address: addr, Change: chg, Type: t}
 	}
 	key := c.refs[id]
 	switch typ {
@@ -260,14 +265,14 @@ func (c *cfnCtx) convert(id, typ, chg string, a attrs) (nodes []graph.Resource, 
 		nodes = []graph.Resource{n}
 		for i, p := range a.list("Policies") {
 			pa := attrs(p)
-			in := graph.Resource{Address: fmt.Sprintf("%s/Policies[%d]", id, i), Change: chg, Type: graph.TypeIAMPolicy, Name: pa.str("PolicyName"), Role: key}
+			in := graph.Resource{Address: fmt.Sprintf("%s/Policies[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicy, Name: pa.str("PolicyName"), Role: key}
 			if in.Policy, err = docOf(pa["PolicyDocument"]); err != nil {
 				return nil, true, err
 			}
 			nodes = append(nodes, in)
 		}
 		for i, arn := range a.strs("ManagedPolicyArns") {
-			nodes = append(nodes, graph.Resource{Address: fmt.Sprintf("%s/ManagedPolicyArns[%d]", id, i), Change: chg, Type: graph.TypeIAMPolicyAttach, Role: key, PolicyARN: arn})
+			nodes = append(nodes, graph.Resource{Address: fmt.Sprintf("%s/ManagedPolicyArns[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicyAttach, Role: key, PolicyARN: arn})
 		}
 		return nodes, true, nil
 	case "AWS::IAM::Policy", "AWS::IAM::ManagedPolicy":
@@ -280,7 +285,7 @@ func (c *cfnCtx) convert(id, typ, chg string, a attrs) (nodes []graph.Resource, 
 			return nil, true, err
 		}
 		for i, role := range roles {
-			n := graph.Resource{Address: fmt.Sprintf("%s[%d]", id, i), Change: chg, Type: graph.TypeIAMPolicy, Role: role, Policy: doc}
+			n := graph.Resource{Address: fmt.Sprintf("%s[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicy, Role: role, Policy: doc}
 			if typ == "AWS::IAM::Policy" {
 				n.Name = a.str("PolicyName")
 			} else {

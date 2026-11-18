@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "cdk"
+  },
+  "resources": [
+    {
+      "address": "SightlineStack/AppRoleF4E3D2C1",
+      "change": "create",
+      "type": "iam_role",
+      "name": "app",
+      "arn": "arn:aws:iam::111111111111:role/app",
+      "account_id": "111111111111",
+      "assume_role_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRole",
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "SightlineStack/AppRoleF4E3D2C1/Policies[0]",
+      "change": "create",
+      "type": "iam_policy",
+      "name": "app-read",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "ReadData"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role": "app"
+    },
+    {
+      "address": "SightlineStack/DataBucketE3889A50",
+      "change": "create",
+      "type": "s3_bucket",
+      "name": "sightline-data",
+      "arn": "arn:aws:s3:::sightline-data",
+      "account_id": "111111111111"
+    },
+    {
+      "address": "SightlineStack/DataBucketPolicyA1B2C3D4",
+      "change": "create",
+      "type": "s3_bucket_policy",
+      "bucket": "sightline-data",
+      "policy": {
+        "Statement": [
+          {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:role/app"
+            },
+            "Resource": "arn:aws:s3:::sightline-data/*",
+            "Sid": "Access"
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    {
+      "address": "SightlineStack/PrivateRouteTable1F2E3D4C",
+      "change": "create",
+      "type": "route_table",
+      "id": "SightlineStack/PrivateRouteTable1F2E3D4C",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "SightlineStack/PrivateSubnet9A8B7C6D",
+      "change": "create",
+      "type": "subnet",
+      "id": "SightlineStack/PrivateSubnet9A8B7C6D",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "SightlineStack/PrivateRouteTable1F2E3D4C"
+    },
+    {
+      "address": "SightlineStack/S3EndpointC0FFEE01",
+      "change": "create",
+      "type": "vpc_gateway_endpoint",
+      "id": "SightlineStack/S3EndpointC0FFEE01",
+      "vpc_id": "vpc-0aaa",
+      "service": "com.amazonaws.eu-north-1.s3",
+      "route_tables": [
+        "SightlineStack/PrivateRouteTable1F2E3D4C"
+      ]
+    },
+    {
+      "address": "SightlineStack/S3EndpointC0FFEE01/route/SightlineStack/PrivateRouteTable1F2E3D4C",
+      "change": "create",
+      "type": "route",
+      "route_table": "SightlineStack/PrivateRouteTable1F2E3D4C",
+      "destination": "prefix-list:com.amazonaws.eu-north-1.s3",
+      "target_kind": "vpc_gateway_endpoint",
+      "target": "SightlineStack/S3EndpointC0FFEE01"
+    }
+  ],
+  "skipped": [
+    {
+      "address": "SightlineStack/AppLogsDEADBEEF",
+      "type": "AWS::Logs::LogGroup"
+    }
+  ]
+}
