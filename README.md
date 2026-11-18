@@ -21,9 +21,10 @@ sightline review plan.json --rules rules.yaml               # a Terraform plan (
 sightline review changeset.json --template template.json --rules rules.yaml   # a CloudFormation change set and its template
 sightline review cdk.out --rules rules.yaml                 # a CDK synth directory
 sightline review plan.json --rules rules.yaml --scp scp.json  # also apply a local SCP file
+sightline review plan.json --rules rules.yaml --session-policy session.json --rcp rcp.json  # and session / resource control policies
 ```
 
-The verdict is printed to stdout as JSON: one finding per principal, S3 action, and bucket, and one per subnet path. Secret-shaped values in the plan are dropped before anything is evaluated. Skipped resource types are listed by name and count on stderr. Nothing is written to disk.
+The verdict is printed to stdout as JSON: one finding per principal, action, and resource (S3 buckets, KMS keys, Secrets Manager secrets, DynamoDB tables), and one per subnet path, including any network ACL on it. Every role finding says which layers (SCP, session policy, resource control policy) were not applied. Secret-shaped values in the plan are dropped before anything is evaluated. Skipped resource types are listed by name and count on stderr. Nothing is written to disk.
 
 ## GitHub Action
 

@@ -448,3 +448,238 @@ func TestEveryExitCodeMeansOneThing(t *testing.T) {
 		}
 	}
 }
+
+// ---- v2 ----
+
+func v2(parts ...string) string { return fx(append([]string{"v2"}, parts...)...) }
+
+var v2Rules = fx("rules", "architect-v2.json")
+
+func actionsOf(v verdict.Verdict, kind string) map[string]string {
+	out := map[string]string{}
+	for _, f := range v.Findings {
+		if f.Kind == kind {
+			out[f.Subject+" "+f.Action] = f.Result
+		}
+	}
+	return out
+}
+
+func TestThePassingV2FixturePrintsAnAllowAndAReachablePath(t *testing.T) {
+	code, v, _, errout := review(t, v2("passing", "plan.json"), "--rules", v2Rules)
+	if code != ExitOK {
+		t.Fatalf("exit %d\n%s", code, errout)
+	}
+	id := actionsOf(v, "identity")
+	for _, action := range []string{"s3:GetObject", "kms:Decrypt", "secretsmanager:GetSecretValue", "dynamodb:GetItem"} {
+		if id[appARN+" "+action] != verdict.Allow {
+			t.Errorf("%s = %q", action, id[appARN+" "+action])
+		}
+	}
+	// The path crosses a fully stated network ACL, and the evidence names it.
+	var path verdict.Finding
+	for _, f := range v.Findings {
+		if f.Kind == "path" {
+			path = f
+		}
+	}
+	if path.Result != verdict.Reachable || !strings.Contains(strings.Join(path.Evidence, " "), "network-acl:aws_network_acl.private") {
+		t.Fatalf("%+v", path)
+	}
+	for _, f := range v.Findings {
+		if f.Kind == "rule" && f.Result != verdict.Allow {
+			t.Errorf("rule %s = %s", f.RuleID, f.Result)
+		}
+	}
+}
+
+func TestV2InputsInAllThreeShapesAgreeOnEveryRule(t *testing.T) {
+	cfn := func(shape string) (int, verdict.Verdict) {
+		code, v, _, _ := review(t, v2("cloudformation", shape, "changeset.json"), "--template", v2("cloudformation", shape, "template.json"),
+			"--account-id", "111111111111", "--region", "eu-north-1", "--rules", v2Rules)
+		return code, v
+	}
+	for _, shape := range []string{"passing", "failing"} {
+		wantCode := ExitOK
+		if shape == "failing" {
+			wantCode = ExitFail
+		}
+		tfCode, tf, _, _ := review(t, v2(shape, "plan.json"), "--rules", v2Rules)
+		cfnCode, cf := cfn(shape)
+		cdkCode, cd, _, _ := review(t, v2("cdk", shape), "--rules", v2Rules)
+		for name, code := range map[string]int{"terraform": tfCode, "change set": cfnCode, "cdk": cdkCode} {
+			if code != wantCode {
+				t.Errorf("%s %s: exit %d, want %d", name, shape, code, wantCode)
+			}
+		}
+		want := ruleResults(tf)
+		for name, v := range map[string]verdict.Verdict{"change set": cf, "cdk": cd} {
+			if got := ruleResults(v); !equalMaps(got, want) {
+				t.Errorf("%s %s: rules %v, want %v", name, shape, got, want)
+			}
+		}
+	}
+}
+
+func equalMaps(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func TestTheFailingV2FixtureNamesTheDataRules(t *testing.T) {
+	code, v, out, errout := review(t, v2("failing", "plan.json"), "--rules", v2Rules)
+	if code != ExitFail {
+		t.Fatalf("exit %d", code)
+	}
+	for _, id := range []string{"app-decrypts", "app-reads-secret", "app-reads-orders", "no-public-data", "no-cross-account", "app-reads"} {
+		if ruleResults(v)[id] != verdict.Deny || !strings.Contains(out, `"rule_id": "`+id+`"`) || !strings.Contains(errout, "FAIL "+id+":") {
+			t.Errorf("rule %s = %q", id, ruleResults(v)[id])
+		}
+	}
+}
+
+func TestSessionPolicyAndRCPFlagsApplyTheFiles(t *testing.T) {
+	_, v, _, _ := review(t, v2("passing", "plan.json"), "--rules", v2Rules, "--session-policy", fx("session", "deny-data.json"))
+	id := actionsOf(v, "identity")
+	for _, action := range []string{"kms:Decrypt", "secretsmanager:GetSecretValue", "dynamodb:GetItem"} {
+		if id[appARN+" "+action] != verdict.Deny {
+			t.Errorf("session policy: %s = %q", action, id[appARN+" "+action])
+		}
+	}
+	_, v, _, _ = review(t, v2("passing", "plan.json"), "--rules", v2Rules, "--rcp", fx("rcp", "deny-data.json"), "--rcp", fx("rcp", "deny-data.json"))
+	if got := actionsOf(v, "identity")[appARN+" kms:Decrypt"]; got != verdict.Deny {
+		t.Errorf("rcp: kms:Decrypt = %q", got)
+	}
+	// Without the files, every role finding says the layers were not applied.
+	_, v, _, _ = review(t, v2("passing", "plan.json"), "--rules", v2Rules)
+	for _, f := range v.Findings {
+		if f.Kind != "identity" || !strings.HasPrefix(f.Subject, appARN) {
+			continue
+		}
+		joined := strings.Join(f.Evidence, " ")
+		for _, marker := range []string{"scp:not-applied", "session:not-applied", "rcp:not-applied"} {
+			if !strings.Contains(joined, marker) {
+				t.Fatalf("%s lacks %s: %v", f.ID, marker, f.Evidence)
+			}
+		}
+	}
+}
+
+func TestSessionAndRCPFileErrorsExitTwoAndSecretsAreDropped(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	nostmt := filepath.Join(dir, "nostmt.json")
+	if err := os.WriteFile(bad, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nostmt, []byte(`{"Version":"2012-10-17"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"session policy missing":      {"--session-policy", filepath.Join(dir, "nope.json")},
+		"session policy not json":     {"--session-policy", bad},
+		"session policy no statement": {"--session-policy", nostmt},
+		"rcp missing":                 {"--rcp", filepath.Join(dir, "nope.json")},
+		"rcp not json":                {"--rcp", bad},
+		"rcp no statement":            {"--rcp", nostmt},
+	} {
+		code, _, out, errout := review(t, append([]string{v2("passing", "plan.json"), "--rules", v2Rules}, args...)...)
+		if code != ExitUsage || out != "" || errout == "" {
+			t.Errorf("%s: exit %d stdout %q stderr %q", name, code, out, errout)
+		}
+	}
+	// A secret-shaped value in a session policy is dropped, counted, and never printed.
+	key := "AKIA" + "IOSFODNN7EXAMPLE"
+	p := filepath.Join(dir, "session.json")
+	if err := os.WriteFile(p, []byte(`{"Statement":[{"Sid":"`+key+`","Effect":"Allow","Action":"*","Resource":"*"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, out, errout := review(t, v2("passing", "plan.json"), "--rules", v2Rules, "--session-policy", p)
+	if code == ExitUsage || strings.Contains(out+errout, "AKIA") || !strings.Contains(errout, "secret-shaped value(s)") {
+		t.Fatalf("exit %d\n%s", code, errout)
+	}
+}
+
+func TestTheV1PassingFixtureStillPrintsTheSameFindings(t *testing.T) {
+	_, v, _, _ := review(t, fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"))
+	got := map[string]string{}
+	for _, f := range v.Findings {
+		got[f.ID] = f.Result
+	}
+	want := map[string]string{
+		"identity:" + appARN + ":s3:GetObject:sightline-data":    verdict.Allow,
+		"identity:" + appARN + ":s3:PutObject:sightline-data":    verdict.Deny,
+		"identity:" + appARN + ":s3:DeleteObject:sightline-data": verdict.Deny,
+		"identity:" + appARN + ":s3:ListBucket:sightline-data":   verdict.Deny,
+		"path:aws_subnet.private:reach-s3:s3":                    verdict.Reachable,
+		"rule:eu-only:regions:eu-north-1":                        verdict.Allow,
+		"rule:no-public-data:arn:aws:s3:::sightline-data":        verdict.Allow,
+		"rule:no-cross-account:arn:aws:s3:::sightline-data":      verdict.Allow,
+		"rule:app-reads:arn:aws:s3:::sightline-data":             verdict.Allow,
+	}
+	if !equalMaps(got, want) {
+		t.Fatalf("findings changed:\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestV2ReviewWritesNothingAndKeepsTheRawPlanOut(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+	abs := func(p string) string { a, _ := filepath.Abs(filepath.Join(old, p)); return a }
+	code, _, out, errout := review(t, abs(v2("passing", "plan.json")), "--rules", abs(v2Rules), "--session-policy", abs(fx("session", "allow-data.json")), "--rcp", abs(fx("rcp", "deny-data.json")))
+	if code != ExitOK && code != ExitFail {
+		t.Fatalf("exit %d: %s", code, errout)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("review wrote files: %v", entries)
+	}
+	for _, leak := range []string{"resource_changes", "terraform_version", "\"before\"", "\"after\"", "AKIA"} {
+		if strings.Contains(out, leak) || strings.Contains(errout, leak) {
+			t.Fatalf("%q reached the output", leak)
+		}
+	}
+}
+
+func TestGoldenV2ReviewVerdicts(t *testing.T) {
+	type goldenCase struct {
+		args []string
+		code int
+	}
+	for name, c := range map[string]goldenCase{
+		"review-v2-passing":      {[]string{v2("passing", "plan.json"), "--rules", v2Rules}, ExitOK},
+		"review-v2-failing":      {[]string{v2("failing", "plan.json"), "--rules", v2Rules}, ExitFail},
+		"review-v2-session-deny": {[]string{v2("passing", "plan.json"), "--rules", v2Rules, "--session-policy", fx("session", "deny-data.json")}, ExitOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, _, out, errout := review(t, c.args...)
+			if code != c.code {
+				t.Fatalf("exit %d, want %d: %s", code, c.code, errout)
+			}
+			path := filepath.Join(golden, name+".verdict.json")
+			if *update {
+				if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out != string(want) {
+				t.Fatalf("verdict differs from %s; rerun with -update if intended", path)
+			}
+		})
+	}
+}

@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:DeleteItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:DeleteItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:GetItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:GetItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "allow",
+      "evidence": [
+        "identity:ReadOrders",
+        "table:AppReads",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:PutItem:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:PutItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:Query:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:Query",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:dynamodb:Scan:orders",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:Scan",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:kms:Decrypt:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:Decrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "allow",
+      "evidence": [
+        "identity:UseKey",
+        "key:EnableIAM",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:kms:Encrypt:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:Encrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:kms:GenerateDataKey:alias/app-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:GenerateDataKey",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:DeleteObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:DeleteObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:GetObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "allow",
+      "evidence": [
+        "identity:ReadData",
+        "bucket:AllowApp",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:ListBucket:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:ListBucket",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:s3:PutObject:sightline-data",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:PutObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "deny",
+      "evidence": [
+        "identity:implicit-deny",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "identity:arn:aws:iam::111111111111:role/app:secretsmanager:GetSecretValue:app/db",
+      "kind": "identity",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-AbCdEf",
+      "result": "allow",
+      "evidence": [
+        "identity:ReadSecret",
+        "secret:policy-absent",
+        "scp:not-applied",
+        "session:not-applied",
+        "rcp:not-applied"
+      ]
+    },
+    {
+      "id": "path:aws_subnet.private:reach-s3:s3",
+      "kind": "path",
+      "subject": "aws_subnet.private",
+      "action": "reach-s3",
+      "resource": "s3",
+      "result": "reachable",
+      "evidence": [
+        "subnet:aws_subnet.private",
+        "route-table:aws_route_table.private",
+        "route:aws_route.s3",
+        "gateway-endpoint:aws_vpc_endpoint.s3",
+        "network-acl:aws_network_acl.private (egress rule 100 allow)",
+        "network-acl:aws_network_acl.private (ingress rule 100 allow)"
+      ]
+    },
+    {
+      "id": "rule:app-reads-orders:arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "kind": "rule",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "dynamodb:GetItem",
+      "resource": "arn:aws:dynamodb:eu-north-1:111111111111:table/orders",
+      "result": "allow",
+      "evidence": [
+        "1 principal(s) considered; none outside the pattern is allowed"
+      ],
+      "rule_id": "app-reads-orders"
+    },
+    {
+      "id": "rule:app-decrypts:arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "kind": "rule",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "kms:Decrypt",
+      "resource": "arn:aws:kms:eu-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "result": "allow",
+      "evidence": [
+        "1 principal(s) considered; none outside the pattern is allowed"
+      ],
+      "rule_id": "app-decrypts"
+    },
+    {
+      "id": "rule:app-reads:arn:aws:s3:::sightline-data",
+      "kind": "rule",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "s3:GetObject",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "allow",
+      "evidence": [
+        "1 principal(s) considered; none outside the pattern is allowed"
+      ],
+      "rule_id": "app-reads"
+    },
+    {
+      "id": "rule:app-reads-secret:arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-AbCdEf",
+      "kind": "rule",
+      "subject": "arn:aws:iam::111111111111:role/app",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn:aws:secretsmanager:eu-north-1:111111111111:secret:app/db-AbCdEf",
+      "result": "allow",
+      "evidence": [
+        "1 principal(s) considered; none outside the pattern is allowed"
+      ],
+      "rule_id": "app-reads-secret"
+    },
+    {
+      "id": "rule:no-cross-account:arn:aws:s3:::sightline-data",
+      "kind": "rule",
+      "subject": "bucket-policy",
+      "action": "ban_cross_account_principal",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "allow",
+      "evidence": [
+        "no bucket policy allows a principal outside the plan's accounts"
+      ],
+      "rule_id": "no-cross-account"
+    },
+    {
+      "id": "rule:no-public-data:arn:aws:s3:::sightline-data",
+      "kind": "rule",
+      "subject": "internet",
+      "action": "no_public_path",
+      "resource": "arn:aws:s3:::sightline-data",
+      "result": "allow",
+      "evidence": [
+        "no subnet has a route to an internet gateway"
+      ],
+      "rule_id": "no-public-data"
+    },
+    {
+      "id": "rule:eu-only:regions:eu-north-1",
+      "kind": "rule",
+      "subject": "plan",
+      "action": "allowed_regions",
+      "resource": "regions:eu-north-1",
+      "result": "allow",
+      "evidence": [
+        "all regions in the plan are allowed"
+      ],
+      "rule_id": "eu-only"
+    }
+  ]
+}
