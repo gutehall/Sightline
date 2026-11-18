@@ -12,6 +12,7 @@ import (
 	"github.com/gutehall/Sightline/internal/identity"
 	"github.com/gutehall/Sightline/internal/loader"
 	"github.com/gutehall/Sightline/internal/path"
+	"github.com/gutehall/Sightline/internal/rules"
 	"github.com/gutehall/Sightline/internal/verdict"
 )
 
@@ -79,6 +80,15 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		return ExitUsage
 	}
 
+	// The rule file is validated before the plan is loaded and before any finding is judged.
+	var rs []rules.Rule
+	if a.rules != "" {
+		var err error
+		if rs, err = rules.Load(a.rules); err != nil {
+			return fail(stderr, err)
+		}
+	}
+
 	g, rep, err := loadInput(a)
 	if err != nil {
 		return fail(stderr, err)
@@ -96,7 +106,9 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	v := verdict.New(append(idf, path.EvaluateS3Reach(g)...))
+	findings := append(idf, path.EvaluateS3Reach(g)...)
+	findings = append(findings, rules.Apply(rs, g, findings)...)
+	v := verdict.New(findings)
 
 	// Skipped types as names and counts, and how many secret-shaped values were dropped. Never the values.
 	rep.WriteSummary(stderr, g)
@@ -114,7 +126,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 func fail(stderr io.Writer, err error) int {
 	var pe *os.PathError
 	switch {
-	case errors.Is(err, loader.ErrInvalidPlan):
+	case errors.Is(err, loader.ErrInvalidPlan), errors.Is(err, rules.ErrInvalid):
 		fmt.Fprintf(stderr, "sightline review: %v\n", err)
 	case errors.As(err, &pe):
 		fmt.Fprintf(stderr, "sightline review: cannot read %s: %v\n", pe.Path, pe.Err)

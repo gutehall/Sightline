@@ -14,7 +14,8 @@
         "before": null,
         "after": {
           "bucket": "sightline-data",
-          "arn": "arn:aws:s3:::sightline-data"
+          "arn": "arn:aws:s3:::sightline-data",
+          "region": "eu-north-1"
         }
       }
     },

@@ -234,8 +234,9 @@ func TestReviewHelpExitsZero(t *testing.T) {
 
 func TestGoldenReviewVerdicts(t *testing.T) {
 	for name, args := range map[string][]string{
-		"review-passing": {fx("passing", "plan.json"), "--scp", fx("passing", "scp.json")},
-		"review-failing": {fx("failing", "plan.json")},
+		"review-passing":       {fx("passing", "plan.json"), "--scp", fx("passing", "scp.json")},
+		"review-rules-failing": {fx("failing", "plan.json"), "--rules", fx("rules", "architect.yaml")},
+		"review-failing":       {fx("failing", "plan.json")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, _, out, errout := review(t, args...)
@@ -257,5 +258,64 @@ func TestGoldenReviewVerdicts(t *testing.T) {
 				t.Fatalf("verdict differs from %s; rerun with -update if intended", path)
 			}
 		})
+	}
+}
+
+func rulesFile(name string) string { return fx("rules", name) }
+
+func ruleResults(v verdict.Verdict) map[string]string {
+	m := map[string]string{}
+	for _, f := range v.Findings {
+		if f.Kind == "rule" {
+			m[f.RuleID] = f.Result
+		}
+	}
+	return m
+}
+
+func TestRulesFlagAddsRuleFindingsAfterTheOthers(t *testing.T) {
+	code, v, _, errout := review(t, fx("passing", "plan.json"), "--rules", rulesFile("architect.yaml"))
+	if code != ExitOK {
+		t.Fatalf("exit %d: %s", code, errout)
+	}
+	got := ruleResults(v)
+	for _, id := range []string{"eu-only", "no-public-data", "no-cross-account", "app-reads"} {
+		if got[id] != verdict.Allow {
+			t.Fatalf("%s = %q (%v)", id, got[id], got)
+		}
+	}
+	if last := v.Findings[len(v.Findings)-1]; last.Kind != "rule" || last.RuleID == "" {
+		t.Fatalf("last finding %+v", last)
+	}
+}
+
+func TestFailingFixtureCarriesTheRuleIDs(t *testing.T) {
+	_, v, out, _ := review(t, fx("failing", "plan.json"), "--rules", rulesFile("architect.json"))
+	got := ruleResults(v)
+	for _, id := range []string{"no-public-data", "no-cross-account", "app-reads"} {
+		if got[id] != verdict.Deny || !strings.Contains(out, `"rule_id": "`+id+`"`) {
+			t.Fatalf("%s = %q", id, got[id])
+		}
+	}
+}
+
+func TestInvalidRuleFileExitsTwoBeforeAnythingIsJudged(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "rules.yaml")
+	if err := os.WriteFile(bad, []byte("version: 1\nrules:\n  - id: x\n    kind: shell\n    command: ls\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, rules := range map[string]string{"invalid": bad, "missing": filepath.Join(dir, "nope.yaml")} {
+		code, _, out, errout := review(t, fx("passing", "plan.json"), "--rules", rules)
+		if code != ExitUsage || out != "" || errout == "" {
+			t.Fatalf("%s: exit %d stdout %q stderr %q", name, code, out, errout)
+		}
+	}
+}
+
+func TestEmptyRuleListStillPrintsFindings(t *testing.T) {
+	code, v, _, _ := review(t, fx("passing", "plan.json"), "--rules", rulesFile("empty.json"))
+	if code != ExitOK || len(v.Findings) == 0 || len(ruleResults(v)) != 0 {
+		t.Fatalf("exit %d, %d findings, rules %v", code, len(v.Findings), ruleResults(v))
 	}
 }

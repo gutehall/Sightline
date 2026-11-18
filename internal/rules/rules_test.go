@@ -1,0 +1,464 @@
+package rules
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/gutehall/Sightline/internal/graph"
+	"github.com/gutehall/Sightline/internal/identity"
+	"github.com/gutehall/Sightline/internal/loader"
+	"github.com/gutehall/Sightline/internal/path"
+	"github.com/gutehall/Sightline/internal/verdict"
+)
+
+var update = flag.Bool("update", false, "rewrite golden verdicts")
+
+const (
+	fixtures = "../../test/fixtures"
+	golden   = "../../test/golden"
+)
+
+// ---- loading ----
+
+func TestFixtureRuleFilesLoadInBothFormatsAndAgree(t *testing.T) {
+	y, err := Load(filepath.Join(fixtures, "rules", "architect.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := Load(filepath.Join(fixtures, "rules", "architect.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(y, j) || len(y) != 4 {
+		t.Fatalf("yaml %+v\njson %+v", y, j)
+	}
+	want := Rule{ID: "app-reads", Kind: KindAllowPrincipalOn, Principal: "arn:aws:iam::111111111111:role/app", Action: "s3:GetObject", Bucket: "sightline-data"}
+	if !reflect.DeepEqual(y[3], want) {
+		t.Fatalf("rule = %+v", y[3])
+	}
+}
+
+func TestEmptyRuleListIsValid(t *testing.T) {
+	rs, err := Load(filepath.Join(fixtures, "rules", "empty.json"))
+	if err != nil || len(rs) != 0 {
+		t.Fatalf("rs=%v err=%v", rs, err)
+	}
+}
+
+func TestMissingFileIsAFileErrorNotAnInvalidRuleFile(t *testing.T) {
+	_, err := Load("does-not-exist.yaml")
+	if err == nil || errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInvalidRuleFilesAreRejectedBeforeAnyRuleIsJudged(t *testing.T) {
+	akia := "AKIA" + "IOSFODNN7EXAMPLE"
+	for name, doc := range map[string]string{
+		"empty file":          "",
+		"not yaml":            "a: [unclosed",
+		"a list":              "- a\n- b\n",
+		"no version":          `{"rules":[]}`,
+		"wrong version":       `{"version":2,"rules":[]}`,
+		"no rules":            `{"version":1}`,
+		"unknown top field":   `{"version":1,"rules":[],"extra":true}`,
+		"unknown rule kind":   `{"version":1,"rules":[{"id":"x","kind":"shell","command":"ls"}]}`,
+		"unknown rule field":  `{"version":1,"rules":[{"id":"x","kind":"no_public_path","bucket":"a","run":"ls"}]}`,
+		"missing bucket":      `{"version":1,"rules":[{"id":"x","kind":"no_public_path"}]}`,
+		"mid wildcard":        `{"version":1,"rules":[{"id":"x","kind":"no_public_path","bucket":"a*b"}]}`,
+		"leading wildcard":    `{"version":1,"rules":[{"id":"x","kind":"no_public_path","bucket":"*a"}]}`,
+		"bad region":          `{"version":1,"rules":[{"id":"x","kind":"allowed_regions","regions":["mars"]}]}`,
+		"no regions":          `{"version":1,"rules":[{"id":"x","kind":"allowed_regions","regions":[]}]}`,
+		"non s3 action":       `{"version":1,"rules":[{"id":"x","kind":"allow_principal_action","principal":"p","action":"ec2:Run","bucket":"b"}]}`,
+		"duplicate rule ids":  `{"version":1,"rules":[{"id":"x","kind":"no_public_path","bucket":"a"},{"id":"x","kind":"no_public_path","bucket":"b"}]}`,
+		"secret in a rule id": `{"version":1,"rules":[{"id":"` + akia + `","kind":"no_public_path","bucket":"a"}]}`,
+		"secret in a pattern": `{"version":1,"rules":[{"id":"x","kind":"no_public_path","bucket":"` + akia + `"}]}`,
+		"non string key":      "1: a\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(doc))
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+			if strings.Contains(err.Error(), "AKIA") {
+				t.Fatalf("the error quotes the secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidationErrorNamesWhereNotWhat(t *testing.T) {
+	_, err := Parse([]byte(`{"version":1,"rules":[{"id":"x","kind":"no_public_path","bucket":"a*b"}]}`))
+	if err == nil || !strings.Contains(err.Error(), "/rules/0") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// ---- fixtures through the whole pipeline ----
+
+func tf(t *testing.T, name string) *graph.Graph {
+	t.Helper()
+	g, _, err := loader.LoadTerraformPlan(filepath.Join(fixtures, name, "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func judge(t *testing.T, g *graph.Graph, rs []Rule) []verdict.Finding {
+	t.Helper()
+	idf, err := identity.EvaluateS3(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Apply(rs, g, append(idf, path.EvaluateS3Reach(g)...))
+}
+
+func fixtureRules(t *testing.T) []Rule {
+	t.Helper()
+	rs, err := Load(filepath.Join(fixtures, "rules", "architect.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rs
+}
+
+func byRule(fs []verdict.Finding) map[string]verdict.Finding {
+	m := map[string]verdict.Finding{}
+	for _, f := range fs {
+		m[f.RuleID] = f
+	}
+	return m
+}
+
+func TestPassingFixtureSatisfiesEveryRule(t *testing.T) {
+	fs := judge(t, tf(t, "passing"), fixtureRules(t))
+	if len(fs) != 4 {
+		t.Fatalf("findings = %d, want 4: %+v", len(fs), fs)
+	}
+	for _, f := range fs {
+		if !Passed(f) || f.Kind != verdict.KindRule || f.RuleID == "" {
+			t.Fatalf("%+v", f)
+		}
+	}
+	if len(Failed(fs)) != 0 {
+		t.Fatalf("failed = %+v", Failed(fs))
+	}
+}
+
+func TestFailingFixtureFailsRulesAndTheFindingCarriesTheRuleID(t *testing.T) {
+	fs := judge(t, tf(t, "failing"), fixtureRules(t))
+	m := byRule(fs)
+	if m["eu-only"].Result != verdict.Allow {
+		t.Fatalf("eu-only: %+v", m["eu-only"])
+	}
+	for _, id := range []string{"no-public-data", "no-cross-account", "app-reads"} {
+		f := m[id]
+		if f.Result != verdict.Deny || f.RuleID != id || Passed(f) {
+			t.Fatalf("%s: %+v", id, f)
+		}
+	}
+	if got := len(Failed(fs)); got != 3 {
+		t.Fatalf("failed = %d, want 3", got)
+	}
+	if ev := m["no-cross-account"].Evidence; !reflect.DeepEqual(ev, []string{"AllowOtherAccount:arn:aws:iam::222222222222:root"}) {
+		t.Fatalf("evidence = %v", ev)
+	}
+	if ev := m["app-reads"].Evidence; !reflect.DeepEqual(ev, []string{"finding:identity:arn:aws:iam::222222222222:root:s3:GetObject:sightline-data"}) {
+		t.Fatalf("evidence = %v", ev)
+	}
+}
+
+func TestChangeSetAndCDKPassTheSameRules(t *testing.T) {
+	opts := loader.CFNOptions{AccountID: "111111111111", Region: "eu-north-1"}
+	cfn, _, err := loader.LoadCloudFormationChangeSet(filepath.Join(fixtures, "cloudformation/passing/changeset.json"), filepath.Join(fixtures, "cloudformation/passing/template.json"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdk, _, err := loader.LoadCDKSynth(filepath.Join(fixtures, "cdk/passing"), loader.CFNOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, g := range map[string]*graph.Graph{"change set": cfn, "cdk": cdk} {
+		fs := judge(t, g, fixtureRules(t))
+		if len(Failed(fs)) != 0 || len(fs) != 4 {
+			t.Fatalf("%s: %+v", name, fs)
+		}
+	}
+	// A CloudFormation failing change set fails the same rules.
+	bad, _, err := loader.LoadCloudFormationChangeSet(filepath.Join(fixtures, "cloudformation/failing/changeset.json"), filepath.Join(fixtures, "cloudformation/failing/template.json"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byRule(judge(t, bad, fixtureRules(t)))
+	for _, id := range []string{"no-public-data", "no-cross-account", "app-reads"} {
+		if m[id].Result != verdict.Deny {
+			t.Fatalf("%s: %+v", id, m[id])
+		}
+	}
+}
+
+func TestApplyDoesNotChangeItsInput(t *testing.T) {
+	g := tf(t, "failing")
+	idf, _ := identity.EvaluateS3(g)
+	before, _ := json.Marshal(idf)
+	Apply(fixtureRules(t), g, idf)
+	after, _ := json.Marshal(idf)
+	if string(before) != string(after) {
+		t.Fatal("Apply changed the findings it was given")
+	}
+}
+
+func TestEmptyRuleListGivesNoRuleFindings(t *testing.T) {
+	if fs := judge(t, tf(t, "failing"), nil); len(fs) != 0 {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+// ---- allowed_regions ----
+
+func regionGraph(rs ...graph.Resource) *graph.Graph {
+	return &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: rs}
+}
+
+func TestAllowedRegions(t *testing.T) {
+	r := []Rule{{ID: "eu", Kind: KindAllowedRegions, Regions: []string{"eu-north-1", "eu-west-1"}}}
+	bucket := func(region string) graph.Resource {
+		return graph.Resource{Address: "b", Type: graph.TypeS3Bucket, Name: "b", Region: region}
+	}
+	subnet := func(az string) graph.Resource {
+		return graph.Resource{Address: "s", Type: graph.TypeSubnet, ID: "s", AvailabilityZone: az}
+	}
+	endpoint := func(svc string) graph.Resource {
+		return graph.Resource{Address: "e", Type: graph.TypeVPCGatewayEndpoint, ID: "e", Service: svc}
+	}
+	for name, c := range map[string]struct {
+		rs   []graph.Resource
+		want string
+		ev   string
+	}{
+		"all inside":                {[]graph.Resource{bucket("eu-north-1"), subnet("eu-west-1a"), endpoint("com.amazonaws.eu-north-1.s3")}, verdict.Allow, ""},
+		"bucket outside":            {[]graph.Resource{bucket("us-east-1")}, verdict.Deny, "outside:b:us-east-1"},
+		"subnet outside":            {[]graph.Resource{subnet("us-east-1b")}, verdict.Deny, "outside:s:us-east-1"},
+		"endpoint outside":          {[]graph.Resource{endpoint("com.amazonaws.ap-south-1.s3")}, verdict.Deny, "outside:e:ap-south-1"},
+		"bucket region not given":   {[]graph.Resource{bucket("")}, verdict.Unknown, "region-unknown:b"},
+		"bucket region placeholder": {[]graph.Resource{bucket("${AWS::Region}")}, verdict.Unknown, "region-unknown:b"},
+		"subnet without a zone":     {[]graph.Resource{subnet("")}, verdict.Unknown, "region-unknown:s"},
+		"outside beats unknown":     {[]graph.Resource{bucket(""), subnet("us-east-1a")}, verdict.Deny, "outside:s:us-east-1"},
+		"no regional resource":      {[]graph.Resource{{Address: "r", Type: graph.TypeRouteTable, ID: "r"}}, verdict.Allow, ""},
+	} {
+		fs := Apply(r, regionGraph(c.rs...), nil)
+		if len(fs) != 1 || fs[0].Result != c.want || (c.ev != "" && !reflect.DeepEqual(fs[0].Evidence, []string{c.ev})) {
+			t.Errorf("%s: %+v", name, fs)
+		}
+	}
+	// A deleted resource is not part of the plan's state.
+	b := bucket("us-east-1")
+	b.Change = "delete"
+	if fs := Apply(r, regionGraph(b), nil); fs[0].Result != verdict.Allow {
+		t.Errorf("deleted: %+v", fs)
+	}
+}
+
+// ---- ban_cross_account_principal ----
+
+func policyGraph(roleARN, bucketPolicy string) *graph.Graph {
+	g := &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "aws_s3_bucket.b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"},
+		{Address: "aws_s3_bucket_policy.b", Type: graph.TypeS3BucketPolicy, Bucket: "b",
+			Policy: json.RawMessage(`{"Statement":[` + bucketPolicy + `]}`)},
+	}}
+	if roleARN != "" {
+		g.Resources = append(g.Resources, graph.Resource{Address: "aws_iam_role.r", Type: graph.TypeIAMRole, Name: "r", ARN: roleARN})
+	}
+	return g
+}
+
+func TestBanCrossAccount(t *testing.T) {
+	r := []Rule{{ID: "ban", Kind: KindBanCrossAccount}}
+	allow := func(principal, extra string) string {
+		return `{"Sid":"S","Effect":"Allow","Principal":` + principal + `,"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"` + extra + `}`
+	}
+	const in = "arn:aws:iam::1:role/r"
+	for name, c := range map[string]struct {
+		role, stmt string
+		want       string
+	}{
+		"same account role":        {in, allow(`{"AWS":"arn:aws:iam::1:role/other"}`, ""), verdict.Allow},
+		"same account root":        {in, allow(`{"AWS":"arn:aws:iam::1:root"}`, ""), verdict.Allow},
+		"bare same account":        {in, allow(`{"AWS":"1234"}`, ""), verdict.Unknown},
+		"other account root":       {in, allow(`{"AWS":"arn:aws:iam::2:root"}`, ""), verdict.Deny},
+		"other account bare id":    {in, allow(`{"AWS":"222222222222"}`, ""), verdict.Deny},
+		"anyone":                   {in, allow(`"*"`, ""), verdict.Deny},
+		"anyone in AWS list":       {in, allow(`{"AWS":["arn:aws:iam::1:role/r","*"]}`, ""), verdict.Deny},
+		"anyone under a condition": {in, allow(`"*"`, `,"Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-1"}}`), verdict.Unknown},
+		"outsider under condition": {in, allow(`{"AWS":"arn:aws:iam::2:root"}`, `,"Condition":{"Bool":{"x":"y"}}`), verdict.Unknown},
+		"service principal":        {in, allow(`{"Service":"cloudtrail.amazonaws.com"}`, ""), verdict.Allow},
+		"deny statement":           {in, `{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*"}`, verdict.Allow},
+		"placeholder principal":    {in, allow(`{"AWS":"arn:aws:iam::${AWS::AccountId}:root"}`, ""), verdict.Unknown},
+		"not principal":            {in, `{"Effect":"Allow","NotPrincipal":{"AWS":"x"},"Action":"s3:*","Resource":"*"}`, verdict.Unknown},
+		"plan account not known":   {"", allow(`{"AWS":"arn:aws:iam::2:root"}`, ""), verdict.Unknown},
+		"anyone needs no account":  {"", allow(`"*"`, ""), verdict.Deny},
+		"deny beats unknown":       {in, allow(`{"AWS":["arn:aws:iam::2:root","arn:aws:iam::${AWS::AccountId}:root"]}`, ""), verdict.Deny},
+	} {
+		fs := Apply(r, policyGraph(c.role, c.stmt), nil)
+		if len(fs) != 1 || fs[0].Result != c.want || fs[0].Kind != verdict.KindRule || fs[0].RuleID != "ban" {
+			t.Errorf("%s: %+v, want %s", name, fs, c.want)
+		}
+	}
+}
+
+func TestBanCrossAccountBucketPatternAndMalformedPolicy(t *testing.T) {
+	g := policyGraph("arn:aws:iam::1:role/r", `{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}`)
+	if fs := Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount, Bucket: "other*"}}, g, nil); len(fs) != 0 {
+		t.Fatalf("a rule for another bucket produced %+v", fs)
+	}
+	g.Resources[1].Policy = json.RawMessage(`{"Statement":[{"Effect":"Bad"}]}`)
+	fs := Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount, Bucket: "b"}}, g, nil)
+	if len(fs) != 1 || fs[0].Result != verdict.Unknown {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+// ---- no_public_path ----
+
+func publicGraph(withIGWRoute bool) *graph.Graph {
+	g := &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"},
+		{Address: "s", Type: graph.TypeSubnet, ID: "s", RouteTable: "rt"},
+		{Address: "rt", Type: graph.TypeRouteTable, ID: "rt"},
+	}}
+	if withIGWRoute {
+		g.Resources = append(g.Resources, graph.Resource{Address: "r", Type: graph.TypeRoute, RouteTable: "rt", Destination: "0.0.0.0/0", TargetKind: graph.TargetInternetGateway, Target: "igw"})
+	}
+	return g
+}
+
+func idf(result string) verdict.Finding {
+	return verdict.Finding{ID: "identity:p:s3:GetObject:b", Kind: verdict.KindIdentity, Subject: "p", Action: "s3:GetObject", Resource: "arn:aws:s3:::b", Result: result, Evidence: []string{"x"}}
+}
+
+func TestNoPublicPath(t *testing.T) {
+	r := []Rule{{ID: "pub", Kind: KindNoPublicPath, Bucket: "b"}}
+	for name, c := range map[string]struct {
+		igw      bool
+		findings []verdict.Finding
+		want     string
+	}{
+		"no subnet routes to an internet gateway": {false, []verdict.Finding{idf(verdict.Allow)}, verdict.Allow},
+		"internet route and an allow":             {true, []verdict.Finding{idf(verdict.Allow)}, verdict.Deny},
+		"internet route and an unknown":           {true, []verdict.Finding{idf(verdict.Unknown)}, verdict.Unknown},
+		"internet route and all denied":           {true, []verdict.Finding{idf(verdict.Deny)}, verdict.Allow},
+		"internet route and no findings":          {true, nil, verdict.Allow},
+		"allow beats unknown":                     {true, []verdict.Finding{idf(verdict.Unknown), idf(verdict.Allow)}, verdict.Deny},
+	} {
+		fs := Apply(r, publicGraph(c.igw), c.findings)
+		if len(fs) != 1 || fs[0].Result != c.want {
+			t.Errorf("%s: %+v, want %s", name, fs, c.want)
+		}
+	}
+	// A finding for another bucket does not count.
+	other := idf(verdict.Allow)
+	other.Resource = "arn:aws:s3:::other"
+	if fs := Apply(r, publicGraph(true), []verdict.Finding{other}); fs[0].Result != verdict.Allow {
+		t.Errorf("%+v", fs)
+	}
+}
+
+// ---- allow_principal_action ----
+
+func TestPrincipalAction(t *testing.T) {
+	g := &graph.Graph{Resources: []graph.Resource{{Address: "b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"}}}
+	r := []Rule{{ID: "who", Kind: KindAllowPrincipalOn, Principal: "arn:aws:iam::1:role/app-*", Action: "s3:GetObject", Bucket: "b"}}
+	f := func(subject, action, result string) verdict.Finding {
+		return verdict.Finding{ID: "identity:" + subject + ":" + action + ":b", Kind: verdict.KindIdentity, Subject: subject, Action: action, Resource: "arn:aws:s3:::b", Result: result, Evidence: []string{"x"}}
+	}
+	for name, c := range map[string]struct {
+		findings []verdict.Finding
+		want     string
+	}{
+		"only the allowed pattern":        {[]verdict.Finding{f("arn:aws:iam::1:role/app-a", "s3:GetObject", verdict.Allow)}, verdict.Allow},
+		"outsider allowed":                {[]verdict.Finding{f("arn:aws:iam::1:role/other", "s3:GetObject", verdict.Allow)}, verdict.Deny},
+		"outsider unknown":                {[]verdict.Finding{f("arn:aws:iam::1:role/other", "s3:GetObject", verdict.Unknown)}, verdict.Unknown},
+		"outsider denied":                 {[]verdict.Finding{f("arn:aws:iam::1:role/other", "s3:GetObject", verdict.Deny)}, verdict.Allow},
+		"outsider allowed another action": {[]verdict.Finding{f("arn:aws:iam::1:role/other", "s3:PutObject", verdict.Allow)}, verdict.Allow},
+		"anyone":                          {[]verdict.Finding{f("*", "s3:GetObject", verdict.Allow)}, verdict.Deny},
+		"deny beats unknown":              {[]verdict.Finding{f("a", "s3:GetObject", verdict.Unknown), f("b", "s3:GetObject", verdict.Allow)}, verdict.Deny},
+		"no findings at all":              {nil, verdict.Allow},
+	} {
+		fs := Apply(r, g, c.findings)
+		if len(fs) != 1 || fs[0].Result != c.want {
+			t.Errorf("%s: %+v, want %s", name, fs, c.want)
+		}
+	}
+	// An exact pattern, and an action the engine does not evaluate (cannot be proved).
+	exact := []Rule{{ID: "x", Kind: KindAllowPrincipalOn, Principal: "arn:aws:iam::1:role/app", Action: "s3:GetObject", Bucket: "b"}}
+	if fs := Apply(exact, g, []verdict.Finding{f("arn:aws:iam::1:role/app-a", "s3:GetObject", verdict.Allow)}); fs[0].Result != verdict.Deny {
+		t.Errorf("exact pattern matched a longer name: %+v", fs)
+	}
+	other := []Rule{{ID: "x", Kind: KindAllowPrincipalOn, Principal: "p", Action: "s3:GetBucketPolicy", Bucket: "b"}}
+	if fs := Apply(other, g, nil); fs[0].Result != verdict.Unknown {
+		t.Errorf("an action that is not evaluated must not pass: %+v", fs)
+	}
+}
+
+// ---- unknown fails a rule that required a proof ----
+
+func TestUnknownFailsTheRule(t *testing.T) {
+	unknown := verdict.Finding{Kind: verdict.KindRule, Result: verdict.Unknown, RuleID: "r"}
+	allow := verdict.Finding{Kind: verdict.KindRule, Result: verdict.Allow, RuleID: "r"}
+	deny := verdict.Finding{Kind: verdict.KindRule, Result: verdict.Deny, RuleID: "r"}
+	if Passed(unknown) || Passed(deny) || !Passed(allow) {
+		t.Fatal("only allow may pass")
+	}
+	got := Failed([]verdict.Finding{allow, unknown, deny, {Kind: verdict.KindIdentity, Result: verdict.Deny}})
+	if len(got) != 2 {
+		t.Fatalf("failed = %+v", got)
+	}
+}
+
+func TestRuleFindingsAreOrderedAndStable(t *testing.T) {
+	a := judge(t, tf(t, "failing"), fixtureRules(t))
+	b := judge(t, tf(t, "failing"), fixtureRules(t))
+	if !reflect.DeepEqual(a, b) {
+		t.Fatal("two runs differ")
+	}
+	s := append([]verdict.Finding{}, a...)
+	verdict.Sort(s)
+	if !reflect.DeepEqual(a, s) {
+		t.Fatal("not in verdict order")
+	}
+}
+
+func TestGoldenRuleVerdicts(t *testing.T) {
+	for _, name := range []string{"passing", "failing"} {
+		t.Run(name, func(t *testing.T) {
+			g := tf(t, name)
+			idfs, _ := identity.EvaluateS3(g)
+			all := append(idfs, path.EvaluateS3Reach(g)...)
+			v := verdict.New(append(all, Apply(fixtureRules(t), g, all)...))
+			p := filepath.Join(golden, "rules-"+name+".verdict.json")
+			got, _ := json.MarshalIndent(v, "", "  ")
+			got = append(got, '\n')
+			if *update {
+				if err := os.WriteFile(p, got, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("verdict differs from %s; rerun with -update if intended", p)
+			}
+		})
+	}
+}

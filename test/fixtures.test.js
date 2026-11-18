@@ -10,6 +10,7 @@ const ajv = new Ajv2020({ allErrors: true, strict: false });
 ajv.addSchema(schema("common"));
 const validate = ajv.compile(schema("graph"));
 const validateVerdict = ajv.compile(schema("verdict"));
+const validateRules = ajv.compile(schema("rules"));
 
 // Golden graphs are written by the Go loader (go test ./internal/loader -update).
 const passing = () => read("./golden/passing.graph.json");
@@ -63,7 +64,7 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "review-passing", "review-failing"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "review-passing", "review-failing", "review-rules-failing", "rules-passing", "rules-failing"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");
@@ -98,4 +99,18 @@ test("unmodeled hops are unknown, never reachable, and say why", () => {
     assert.equal(f.result, "unknown", n);
     assert.ok(f.evidence.some((e) => e.startsWith("unknown:")), n);
   }
+});
+
+test("the fixture rule files validate against the rule schema", () => {
+  for (const f of ["architect.json", "empty.json"]) {
+    const doc = read(`./fixtures/rules/${f}`);
+    assert.ok(validateRules(doc), `${f}: ${JSON.stringify(validateRules.errors)}`);
+  }
+});
+
+test("rule findings carry a rule id; the failing fixture fails three rules", () => {
+  const rule = (n) => read(`./golden/rules-${n}.verdict.json`).findings.filter((f) => f.kind === "rule");
+  for (const f of rule("passing")) { assert.ok(f.rule_id); assert.equal(f.result, "allow"); }
+  const failed = rule("failing").filter((f) => f.result !== "allow").map((f) => f.rule_id).sort();
+  assert.deepEqual(failed, ["app-reads", "no-cross-account", "no-public-data"]);
 });
