@@ -1,0 +1,263 @@
+// Package loader turns plan inputs into the normalized graph.
+package loader
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/gutehall/Sightline/internal/graph"
+)
+
+// ErrInvalidPlan means the input is not a Terraform plan. Commands map it to exit code 2.
+var ErrInvalidPlan = errors.New("not a Terraform plan")
+
+type plan struct {
+	FormatVersion   *string           `json:"format_version"`
+	ResourceChanges *[]resourceChange `json:"resource_changes"`
+}
+
+type resourceChange struct {
+	Address string `json:"address"`
+	Type    string `json:"type"`
+	Change  struct {
+		Actions []string       `json:"actions"`
+		After   map[string]any `json:"after"`
+	} `json:"change"`
+}
+
+// LoadTerraformPlan reads a Terraform plan JSON file into the graph. It never touches the network.
+func LoadTerraformPlan(path string) (*graph.Graph, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTerraformPlan(data)
+}
+
+// ParseTerraformPlan converts Terraform plan JSON into the graph.
+// A type outside the v1 set is recorded in Skipped and is not a node.
+func ParseTerraformPlan(data []byte) (*graph.Graph, error) {
+	var p plan
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPlan, err)
+	}
+	if p.FormatVersion == nil || p.ResourceChanges == nil {
+		return nil, fmt.Errorf("%w: missing format_version or resource_changes", ErrInvalidPlan)
+	}
+
+	g := &graph.Graph{
+		Version:   graph.Version,
+		Source:    graph.Source{Kind: "terraform"},
+		Resources: []graph.Resource{},
+	}
+	for _, rc := range *p.ResourceChanges {
+		r, known, err := convert(rc)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+		}
+		switch {
+		case !known || r == nil:
+			g.Skipped = append(g.Skipped, graph.Skipped{Address: rc.Address, Type: rc.Type})
+		default:
+			g.Resources = append(g.Resources, *r)
+		}
+	}
+	return g, nil
+}
+
+func change(actions []string) string {
+	has := func(a string) bool {
+		for _, x := range actions {
+			if x == a {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("delete"):
+		return "delete"
+	case has("create"):
+		return "create"
+	case has("update"):
+		return "update"
+	}
+	return "no-op"
+}
+
+// convert maps one resource change. known is false for a type outside the v1 set;
+// a nil resource with known true means a v1 type that is out of scope (a non-gateway endpoint).
+func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
+	a := attrs(rc.Change.After)
+	base := graph.Resource{Address: rc.Address, Change: change(rc.Change.Actions)}
+
+	switch rc.Type {
+	case "aws_s3_bucket":
+		base.Type, base.Name, base.ARN = graph.TypeS3Bucket, a.str("bucket"), a.str("arn")
+		base.Region = a.str("region")
+	case "aws_s3_bucket_policy":
+		base.Type, base.Bucket = graph.TypeS3BucketPolicy, a.str("bucket")
+		if base.Policy, err = a.policy("policy"); err != nil {
+			return nil, true, err
+		}
+		if base.Policy == nil {
+			return nil, true, errors.New("policy missing")
+		}
+	case "aws_iam_role":
+		base.Type, base.Name, base.ARN = graph.TypeIAMRole, a.str("name"), a.str("arn")
+		base.PermissionsBoundary = a.str("permissions_boundary")
+		if base.AssumeRolePolicy, err = a.policy("assume_role_policy"); err != nil {
+			return nil, true, err
+		}
+	case "aws_iam_role_policy", "aws_iam_policy":
+		base.Type, base.Name, base.ARN, base.Role = graph.TypeIAMPolicy, a.str("name"), a.str("arn"), a.str("role")
+		if base.Policy, err = a.policy("policy"); err != nil {
+			return nil, true, err
+		}
+		if base.Policy == nil {
+			return nil, true, errors.New("policy missing")
+		}
+	case "aws_iam_role_policy_attachment":
+		base.Type, base.Role, base.PolicyARN = graph.TypeIAMPolicyAttach, a.str("role"), a.str("policy_arn")
+	case "aws_security_group":
+		base.Type, base.ID, base.VPCID = graph.TypeSecurityGroup, a.str("id"), a.str("vpc_id")
+		for _, dir := range []string{"ingress", "egress"} {
+			for _, item := range a.list(dir) {
+				base.Rules = append(base.Rules, sgRule(dir, attrs(item)))
+			}
+		}
+	case "aws_security_group_rule":
+		base.Type, base.SecurityGroup = graph.TypeSecurityGroupRule, a.str("security_group_id")
+		rule := sgRule(a.str("type"), a)
+		base.Rule = &rule
+	case "aws_subnet":
+		base.Type, base.ID, base.VPCID = graph.TypeSubnet, a.str("id"), a.str("vpc_id")
+		base.CIDRBlock, base.AvailabilityZone = a.str("cidr_block"), a.str("availability_zone")
+		// Stand-in until aws_route_table_association is modeled. Plans may carry it here in fixtures.
+		base.RouteTable = a.str("route_table_id")
+	case "aws_route_table":
+		base.Type, base.ID, base.VPCID = graph.TypeRouteTable, a.str("id"), a.str("vpc_id")
+	case "aws_route":
+		base.Type, base.RouteTable = graph.TypeRoute, a.str("route_table_id")
+		base.Destination = firstNonEmpty(a.str("destination_cidr_block"), a.str("destination_ipv6_cidr_block"), a.str("destination_prefix_list_id"))
+		base.TargetKind, base.Target = routeTarget(a)
+	case "aws_nat_gateway":
+		base.Type, base.ID, base.Subnet = graph.TypeNATGateway, a.str("id"), a.str("subnet_id")
+	case "aws_internet_gateway":
+		base.Type, base.ID, base.VPCID = graph.TypeInternetGateway, a.str("id"), a.str("vpc_id")
+	case "aws_vpc_endpoint":
+		if a.str("vpc_endpoint_type") != "Gateway" {
+			return nil, false, nil // interface endpoints are out of v1: skipped
+		}
+		base.Type, base.ID, base.VPCID = graph.TypeVPCGatewayEndpoint, a.str("id"), a.str("vpc_id")
+		base.Service, base.RouteTables = a.str("service_name"), a.strs("route_table_ids")
+		if base.Policy, err = a.policy("policy"); err != nil {
+			return nil, true, err
+		}
+	default:
+		return nil, false, nil
+	}
+	return &base, true, nil
+}
+
+func routeTarget(a attrs) (kind, target string) {
+	switch {
+	case a.str("gateway_id") != "":
+		id := a.str("gateway_id")
+		switch {
+		case id == "local":
+			return graph.TargetLocal, id
+		case strings.HasPrefix(id, "igw-"):
+			return graph.TargetInternetGateway, id
+		}
+		return graph.TargetOther, id
+	case a.str("nat_gateway_id") != "":
+		return graph.TargetNATGateway, a.str("nat_gateway_id")
+	case a.str("vpc_endpoint_id") != "":
+		return graph.TargetGatewayEndpoint, a.str("vpc_endpoint_id")
+	}
+	return graph.TargetOther, ""
+}
+
+func sgRule(direction string, a attrs) graph.SGRule {
+	r := graph.SGRule{
+		Direction:     direction,
+		Protocol:      a.str("protocol"),
+		CIDRBlocks:    a.strs("cidr_blocks"),
+		IPv6CIDRs:     a.strs("ipv6_cidr_blocks"),
+		SecurityGroup: a.strs("security_groups"),
+		PrefixLists:   a.strs("prefix_list_ids"),
+	}
+	if v, ok := a.integer("from_port"); ok {
+		r.FromPort = &v
+	}
+	if v, ok := a.integer("to_port"); ok {
+		r.ToPort = &v
+	}
+	return r
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// attrs reads loosely typed plan attributes. Missing or unknown values read as empty.
+type attrs map[string]any
+
+func (a attrs) str(k string) string {
+	s, _ := a[k].(string)
+	return s
+}
+
+func (a attrs) strs(k string) []string {
+	var out []string
+	if l, ok := a[k].([]any); ok {
+		for _, v := range l {
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func (a attrs) list(k string) []map[string]any {
+	var out []map[string]any
+	if l, ok := a[k].([]any); ok {
+		for _, v := range l {
+			if m, ok := v.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+func (a attrs) integer(k string) (int, bool) {
+	f, ok := a[k].(float64)
+	return int(f), ok
+}
+
+// policy reads a policy document given as a JSON string, as Terraform plans carry it.
+// An absent value returns nil. Invalid JSON is an error.
+func (a attrs) policy(k string) (graph.RawPolicy, error) {
+	s := a.str(k)
+	if s == "" {
+		return nil, nil
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, []byte(s)); err != nil {
+		return nil, fmt.Errorf("%s is not JSON: %v", k, err)
+	}
+	return buf.Bytes(), nil
+}
