@@ -28,6 +28,15 @@ inputs:
     description: Fills AWS::Region for CloudFormation and CDK inputs. Optional.
     required: false
     default: ""
+  token:
+    description: A token that can read the Sightline releases, only needed when they are not public. Pass the workflow's own token. It is used to download the release and for nothing else.
+    required: false
+    default: ""
+
+outputs:
+  exit-code:
+    description: The exit code of sightline review. 0 passed, 1 a rule failed, 2 an input was unreadable or invalid. Empty if Sightline could not be installed.
+    value: ${{ steps.review.outputs.exit-code }}
 
 runs:
   using: composite
@@ -39,6 +48,7 @@ runs:
         SIGHTLINE_RUNNER_OS: ${{ runner.os }}
         SIGHTLINE_RUNNER_ARCH: ${{ runner.arch }}
         SIGHTLINE_TEMP: ${{ runner.temp }}
+        SIGHTLINE_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
 
@@ -64,8 +74,14 @@ runs:
         dir="${SIGHTLINE_TEMP}/sightline-install"
         mkdir -p "$dir/bin"
 
-        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$dir/$asset" "$base/$asset"
-        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$dir/checksums.txt" "$base/checksums.txt"
+        if [ -n "$SIGHTLINE_TOKEN" ]; then
+          # Releases that are not public need a token; the gh CLI handles the asset download.
+          GH_TOKEN="$SIGHTLINE_TOKEN" gh release download "$SIGHTLINE_VERSION" --repo gutehall/Sightline \
+            --pattern "$asset" --pattern checksums.txt --dir "$dir" --clobber
+        else
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$dir/$asset" "$base/$asset"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$dir/checksums.txt" "$base/checksums.txt"
+        fi
 
         # Verify the download against the release checksums before it is unpacked or run.
         (cd "$dir" && grep -F " $asset" checksums.txt | shasum -a 256 -c -)
@@ -73,6 +89,7 @@ runs:
         echo "$dir/bin" >> "$GITHUB_PATH"
 
     - name: Review
+      id: review
       shell: bash
       env:
         SIGHTLINE_PLAN: ${{ inputs.plan }}
@@ -92,6 +109,7 @@ runs:
 
         status=0
         sightline "${args[@]}" || status=$?
+        echo "exit-code=$status" >> "$GITHUB_OUTPUT"
 
         # Exit 1 and exit 2 both fail the check; the message says which it was.
         case "$status" in

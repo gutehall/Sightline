@@ -270,7 +270,9 @@ func TestReviewStepPassesTheInputsAndKeepsTheExitCode(t *testing.T) {
 		{3, "unexpected status 3"},
 	} {
 		dir, argsFile := fakeSightline(t, c.exit)
+		ghOut := filepath.Join(t.TempDir(), "output")
 		code, out := runScript(t, run, map[string]string{
+			"GITHUB_OUTPUT":  ghOut,
 			"SIGHTLINE_PLAN": "infra/plan.json", "SIGHTLINE_RULES": "infra/rules.yaml",
 			"SIGHTLINE_SCP": "scp.json", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "111111111111", "SIGHTLINE_REGION": "",
 		}, dir)
@@ -279,6 +281,9 @@ func TestReviewStepPassesTheInputsAndKeepsTheExitCode(t *testing.T) {
 		}
 		if c.msg != "" && !strings.Contains(out, "::error::") || !strings.Contains(out, c.msg) {
 			t.Fatalf("exit %d: output %q lacks %q", c.exit, out, c.msg)
+		}
+		if o, _ := os.ReadFile(ghOut); strings.TrimSpace(string(o)) != "exit-code="+strconv.Itoa(c.exit) {
+			t.Fatalf("exit %d: the exit-code output is %q", c.exit, o)
 		}
 		raw, _ := os.ReadFile(argsFile)
 		got := strings.Fields(string(raw))
@@ -294,6 +299,7 @@ func TestReviewStepDoesNotLetInputsInjectCommands(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "pwned")
 	evil := "plan.json; touch " + marker + " #"
 	code, out := runScript(t, script(t, "Review"), map[string]string{
+		"GITHUB_OUTPUT":  filepath.Join(t.TempDir(), "output"),
 		"SIGHTLINE_PLAN": evil, "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "",
 	}, dir)
 	if code != 0 {
@@ -321,6 +327,7 @@ func TestInstallStepRejectsBadVersionsAndPlatformsBeforeAnyDownload(t *testing.T
 		"unsupported arch":    {"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "ARM"},
 	} {
 		env["SIGHTLINE_TEMP"] = t.TempDir()
+		env["SIGHTLINE_TOKEN"] = ""
 		env["GITHUB_PATH"] = filepath.Join(t.TempDir(), "path")
 		code, out := runScript(t, run, env, empty)
 		if code != 2 || !strings.Contains(out, "::error::") || strings.Contains(out, "curl") {
@@ -349,7 +356,7 @@ esac
 	ghPath := filepath.Join(t.TempDir(), "path")
 	code, out := runScript(t, script(t, "Install Sightline"), map[string]string{
 		"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64",
-		"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": ghPath,
+		"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": ghPath, "SIGHTLINE_TOKEN": "",
 	}, bin)
 	if code == 0 {
 		t.Fatalf("a download with a bad checksum was accepted:\n%s", out)
@@ -409,8 +416,8 @@ func TestAcceptanceWorkflowChecksBothFixturesAgainstAReleasedBinary(t *testing.T
 			if review["continue-on-error"] != true {
 				t.Errorf("%s must continue on error so the job can assert the failure", name)
 			}
-			if !strings.Contains(text(t, ".github/workflows/acceptance.yml"), `test "$OUTCOME" = failure`) {
-				t.Error("no assertion that the check failed")
+			if !strings.Contains(text(t, ".github/workflows/acceptance.yml"), `test "$EXIT_CODE" =`) {
+				t.Error("no assertion on the exact exit code")
 			}
 		} else if review["continue-on-error"] != nil {
 			t.Errorf("%s must not tolerate a failure", name)
@@ -455,5 +462,54 @@ func TestAcceptanceAfterAReleaseOnlyRunsForThisRepositorysOwnTagPush(t *testing.
 		if strings.Count(raw, want) != 4 {
 			t.Errorf("every job must require %q", want)
 		}
+	}
+}
+
+func TestAcceptanceJobsAssertTheExactExitCodeNotJustAFailure(t *testing.T) {
+	raw := text(t, ".github/workflows/acceptance.yml")
+	if strings.Contains(raw, "OUTCOME") {
+		t.Error("asserting only that the step failed also passes when the binary could not be installed")
+	}
+	for want, n := range map[string]int{`test "$EXIT_CODE" = 1`: 2, `test "$EXIT_CODE" = 2`: 1} {
+		if strings.Count(raw, want) != n {
+			t.Errorf("want %d x %q", n, want)
+		}
+	}
+	if strings.Count(raw, "token: ${{ github.token }}") != 4 {
+		t.Error("every acceptance job must pass the workflow's own token so a private release can be downloaded")
+	}
+}
+
+func TestInstallStepUsesTheTokenOnlyForTheDownloadAndOnlyWhenGiven(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	// A fake gh that records how it was called and serves a tarball whose checksum is wrong.
+	gh := "#!/bin/sh\nprintf '%s|GH_TOKEN=%s\\n' \"$*\" \"$GH_TOKEN\" >> " + calls + "\nd=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --dir) d=\"$2\"; shift 2;; *) shift;; esac; done\n" +
+		"echo x > \"$d/sightline_v1.2.3_linux_amd64.tar.gz\"\necho '0000000000000000000000000000000000000000000000000000000000000000  sightline_v1.2.3_linux_amd64.tar.gz' > \"$d/checksums.txt\"\n"
+	curl := "#!/bin/sh\necho curl-was-called >> " + calls + "\nexit 22\n"
+	for name, body := range map[string]string{"gh": gh, "curl": curl} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := func(token string) map[string]string {
+		return map[string]string{"SIGHTLINE_VERSION": "v1.2.3", "SIGHTLINE_RUNNER_OS": "Linux", "SIGHTLINE_RUNNER_ARCH": "X64",
+			"SIGHTLINE_TEMP": t.TempDir(), "GITHUB_PATH": filepath.Join(t.TempDir(), "path"), "SIGHTLINE_TOKEN": token}
+	}
+	// With a token: gh downloads, curl is never used, and the bad checksum still stops the install.
+	code, out := runScript(t, script(t, "Install Sightline"), env("tok123"), bin)
+	rec, _ := os.ReadFile(calls)
+	if code == 0 || strings.Contains(string(rec), "curl-was-called") || !strings.Contains(string(rec), "release download v1.2.3 --repo gutehall/Sightline") || !strings.Contains(string(rec), "GH_TOKEN=tok123") {
+		t.Fatalf("exit %d\ncalls: %s\n%s", code, rec, out)
+	}
+	if strings.Contains(out, "tok123") {
+		t.Fatal("the token was printed")
+	}
+	// Without a token: curl, never gh.
+	os.Remove(calls)
+	runScript(t, script(t, "Install Sightline"), env(""), bin)
+	rec, _ = os.ReadFile(calls)
+	if !strings.Contains(string(rec), "curl-was-called") || strings.Contains(string(rec), "release download") {
+		t.Fatalf("calls: %s", rec)
 	}
 }

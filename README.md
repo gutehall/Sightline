@@ -48,7 +48,7 @@ jobs:
           rules: infra/sightline-rules.yaml
 ```
 
-Pin third-party actions to a full commit SHA, as above. Inputs: `version`, `plan`, `rules` (all required), and `scp`, `template`, `account-id`, `region` (optional). Exit 1 and exit 2 both fail the check.
+Pin third-party actions to a full commit SHA, as above. Inputs: `version`, `plan`, `rules` (all required), and `scp`, `template`, `account-id`, `region`, `token` (optional). Pass `token: ${{ github.token }}` only if the Sightline releases are not public; it is used to download the release and nothing else. The `exit-code` output holds the review's exit code. Exit 1 and exit 2 both fail the check.
 
 ## Exit codes
 

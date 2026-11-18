@@ -34,6 +34,7 @@ jobs:
       - uses: ./
         with:
           version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
           plan: test/fixtures/passing/plan.json
           rules: test/fixtures/rules/architect.yaml
 
@@ -53,12 +54,13 @@ jobs:
         continue-on-error: true
         with:
           version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
           plan: test/fixtures/failing/plan.json
           rules: test/fixtures/rules/architect.yaml
-      - name: The check must have failed
+      - name: The review must have run and exited 1, not failed to install
         env:
-          OUTCOME: ${{ steps.review.outcome }}
-        run: test "$OUTCOME" = failure
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 1
 
   failing-cdk-synth-fails:
     if: >-
@@ -76,12 +78,13 @@ jobs:
         continue-on-error: true
         with:
           version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
           plan: test/fixtures/cdk/failing
           rules: test/fixtures/rules/architect.yaml
-      - name: The check must have failed
+      - name: The review must have run and exited 1, not failed to install
         env:
-          OUTCOME: ${{ steps.review.outcome }}
-        run: test "$OUTCOME" = failure
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 1
 
   broken-plan-fails:
     if: >-
@@ -101,9 +104,10 @@ jobs:
         continue-on-error: true
         with:
           version: ${{ inputs.version || github.event.workflow_run.head_branch }}
+          token: ${{ github.token }}
           plan: ${{ runner.temp }}/broken.json
           rules: test/fixtures/rules/architect.yaml
-      - name: The check must have failed
+      - name: The review must have run and exited 2, not failed to install
         env:
-          OUTCOME: ${{ steps.review.outcome }}
-        run: test "$OUTCOME" = failure
+          EXIT_CODE: ${{ steps.review.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 2
