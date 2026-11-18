@@ -31,6 +31,7 @@ type index struct {
 	nats      map[string]graph.Resource
 	igws      map[string]graph.Resource
 	subnetBy  map[string]graph.Resource
+	acls      []graph.Resource // modeled network ACLs
 	ifaceEPs  []graph.Resource
 	sgs       map[string]graph.Resource
 	sgRules   map[string][]graph.SGRule
@@ -89,6 +90,8 @@ func build(g *graph.Graph) *index {
 			put(ix.nats, r)
 		case graph.TypeInternetGateway:
 			put(ix.igws, r)
+		case graph.TypeNetworkACL:
+			ix.acls = append(ix.acls, r)
 		case graph.TypeVPCInterfaceEndpoint:
 			ix.ifaceEPs = append(ix.ifaceEPs, r)
 		case graph.TypeSecurityGroup:
@@ -124,16 +127,21 @@ func build(g *graph.Graph) *index {
 // "unknown:<why>". A resource the plan deletes is not part of the result.
 func EvaluateS3Reach(g *graph.Graph) []verdict.Finding {
 	ix := build(g)
-	acls := networkACLs(g)
+	unmodeled := unmodeledACLs(g)
 	var out []verdict.Finding
 	for _, s := range ix.subnets {
 		result, evidence := ix.reach(s)
-		// A network ACL can only deny, so it cannot make an unreachable path reachable. It can
-		// turn a proved-reachable path into one the review cannot prove.
-		if result == verdict.Reachable && len(acls) > 0 {
-			result = verdict.Unknown
-			for _, a := range acls {
-				evidence = append(evidence, "unknown:network ACL "+a+" is not modeled")
+		// A network ACL can only deny, so it cannot make an unreachable path reachable. It can turn a
+		// proved-reachable path into one the review cannot prove, or into a proved-blocked one.
+		if result == verdict.Reachable {
+			if len(unmodeled) > 0 {
+				// An ACL resource the model does not read keeps the v1 rule.
+				result = verdict.Unknown
+				for _, a := range unmodeled {
+					evidence = append(evidence, "unknown:network ACL "+a+" is not modeled")
+				}
+			} else if len(ix.acls) > 0 {
+				result, evidence = ix.applyACLs(evidence)
 			}
 		}
 		// Unknown is never stored as reachable.
@@ -335,17 +343,11 @@ func hasUnknown(evidence []string) bool {
 	return false
 }
 
-// networkACLs lists the network ACL resources the plan carries. They are outside the v1 set, so
-// the loader names them in the skipped list.
-func networkACLs(g *graph.Graph) []string {
+// unmodeledACLs lists the network ACL resources the plan carries that the model does not read.
+// The loader names them in the skipped list. A network ACL it does read is a node and is judged by
+// applyACLs.
+func unmodeledACLs(g *graph.Graph) []string {
 	var out []string
-	// A modeled network ACL is not judged yet, so it keeps the v1 rule: every path that could cross
-	// it is unknown.
-	for _, r := range g.Resources {
-		if r.Type == graph.TypeNetworkACL && r.Change != "delete" {
-			out = append(out, r.Address)
-		}
-	}
 	for _, s := range g.Skipped {
 		t := strings.ToLower(s.Type)
 		if strings.Contains(t, "network_acl") || strings.Contains(t, "networkacl") {

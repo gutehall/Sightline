@@ -79,3 +79,7 @@ Golden graphs for these are `test/golden/v2-*.graph.json` (Terraform), `v2-cfn-*
 - `rcp/deny-data.json`: a resource control policy that denies the same three actions for any principal. It denies outsiders as well as roles, since an RCP is a resource perimeter.
 
 They are read with `loader.LoadSessionPolicy` and `loader.LoadResourceControlPolicy`, passed to the identity engine as options, and never fetched.
+
+### Network ACL verdicts
+
+`path-v2-acl-allow` is reachable (the evidence lists the egress and ingress rules that allowed it), `path-v2-acl-deny` is unreachable (a deny with a lower rule number decides first, and the evidence ends in `blocked:`), and `path-v2-acl-partial` is unknown (the plan never states the inbound direction). The v1 `nacl` fixture, whose ACL states neither direction, stays unknown.

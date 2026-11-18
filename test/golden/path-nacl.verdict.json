@@ -13,7 +13,7 @@
         "route-table:aws_route_table.private",
         "route:aws_route.s3",
         "gateway-endpoint:aws_vpc_endpoint.s3",
-        "unknown:network ACL aws_network_acl.private is not modeled"
+        "unknown:network ACL aws_network_acl.private does not state the egress direction"
       ]
     }
   ]
