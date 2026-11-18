@@ -281,7 +281,7 @@ func TestOneFindingPerSubnetInStableOrder(t *testing.T) {
 }
 
 func TestGoldenVerdicts(t *testing.T) {
-	for _, name := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress"} {
+	for _, name := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress", "interface-endpoint", "privatelink", "v2/acl-allow", "v2/acl-deny", "v2/acl-partial"} {
 		t.Run(name, func(t *testing.T) {
 			v := verdict.New(EvaluateS3Reach(tf(t, name)))
 			path := filepath.Join(golden, "path-"+strings.ReplaceAll(name, "/", "-")+".verdict.json")
@@ -431,7 +431,7 @@ func TestLoadersKeepTheIDOfAnUnmodeledRouteTarget(t *testing.T) {
 // Unknown is never reachable: across every fixture and synthetic graph in this package.
 func TestUnknownEvidenceIsNeverStoredAsReachable(t *testing.T) {
 	var graphs []*graph.Graph
-	for _, n := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress"} {
+	for _, n := range []string{"passing", "failing", "noroute", "nat", "nacl", "tgw", "firewall", "tgw-egress", "interface-endpoint", "privatelink", "v2/acl-allow", "v2/acl-deny", "v2/acl-partial"} {
 		graphs = append(graphs, tf(t, n))
 	}
 	for _, f := range [][]graph.Resource{
