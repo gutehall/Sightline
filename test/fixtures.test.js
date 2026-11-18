@@ -63,7 +63,7 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "review-passing", "review-failing"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");

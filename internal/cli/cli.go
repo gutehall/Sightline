@@ -21,7 +21,7 @@ type command struct {
 
 // commands lists every command, built or not. Order is the help order.
 var commands = []command{
-	{name: "review", summary: "review a plan against the architect rules"},
+	{name: "review", summary: "review a plan against the architect rules", run: runReview},
 }
 
 // Run executes sightline with args (without the program name) and returns the exit code.

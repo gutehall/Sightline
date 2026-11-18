@@ -14,6 +14,17 @@ go build -o sightline ./cmd/sightline
 go test ./...
 ```
 
+## Review
+
+```sh
+sightline review plan.json                                  # a Terraform plan (terraform show -json)
+sightline review changeset.json --template template.json   # a CloudFormation change set and its template
+sightline review cdk.out                                    # a CDK synth directory
+sightline review plan.json --scp scp.json                   # also apply a local SCP file
+```
+
+The verdict is printed to stdout as JSON: one finding per principal, S3 action, and bucket, and one per subnet path. Secret-shaped values in the plan are dropped before anything is evaluated. Skipped resource types are listed by name and count on stderr. Nothing is written to disk.
+
 ## Exit codes
 
 | Code | Meaning |

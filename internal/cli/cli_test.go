@@ -25,7 +25,9 @@ func TestHelpExitsZeroAndNamesReview(t *testing.T) {
 }
 
 func TestUnbuiltCommandExitsTwoAndSaysNotImplemented(t *testing.T) {
-	code, _, errout := run("review")
+	commands = append(commands, command{name: "later", summary: "not built yet"})
+	defer func() { commands = commands[:len(commands)-1] }()
+	code, _, errout := run("later")
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
