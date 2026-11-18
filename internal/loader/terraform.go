@@ -30,25 +30,28 @@ type resourceChange struct {
 }
 
 // LoadTerraformPlan reads a Terraform plan JSON file into the graph. It never touches the network.
-func LoadTerraformPlan(path string) (*graph.Graph, error) {
+func LoadTerraformPlan(path string) (*graph.Graph, *Report, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return ParseTerraformPlan(data)
 }
 
 // ParseTerraformPlan converts Terraform plan JSON into the graph.
 // A type outside the v1 set is recorded in Skipped and is not a node.
-func ParseTerraformPlan(data []byte) (*graph.Graph, error) {
+// A private-key header or an access-key id in any value is removed and recorded in the Report.
+// If a required field held such a value, the error wraps ErrInvalidPlan (exit code 2).
+func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 	var p plan
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&p); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidPlan, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidPlan, err)
 	}
 	if p.FormatVersion == nil || p.ResourceChanges == nil {
-		return nil, fmt.Errorf("%w: missing format_version or resource_changes", ErrInvalidPlan)
+		return nil, nil, fmt.Errorf("%w: missing format_version or resource_changes", ErrInvalidPlan)
 	}
+	rep := &Report{}
 
 	g := &graph.Graph{
 		Version:   graph.Version,
@@ -56,9 +59,24 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, error) {
 		Resources: []graph.Resource{},
 	}
 	for _, rc := range *p.ResourceChanges {
+		// An address or type that is itself secret-shaped cannot be named safely.
+		if hasSecret(rc.Address) || hasSecret(rc.Type) {
+			return nil, nil, fmt.Errorf("%w: a resource address or type held a secret-shaped value", ErrInvalidPlan)
+		}
+		if rc.Change.After != nil {
+			scrub(rc.Change.After, rc.Address, "after", rep)
+		}
 		r, known, err := convert(rc)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+			return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+		}
+		if r != nil {
+			if f := requiredMissing(r); f != "" {
+				if secretDroppedFor(rep, rc.Address) {
+					return nil, nil, fmt.Errorf("%w: %s: %w (%s)", ErrInvalidPlan, rc.Address, errSecretRequired, f)
+				}
+				return nil, nil, fmt.Errorf("%w: %s: required field %s is missing", ErrInvalidPlan, rc.Address, f)
+			}
 		}
 		switch {
 		case !known || r == nil:
@@ -67,7 +85,16 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, error) {
 			g.Resources = append(g.Resources, *r)
 		}
 	}
-	return g, nil
+	return g, rep, nil
+}
+
+func secretDroppedFor(rep *Report, address string) bool {
+	for _, d := range rep.Dropped {
+		if d.Address == address {
+			return true
+		}
+	}
+	return false
 }
 
 func change(actions []string) string {
@@ -105,9 +132,6 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		if base.Policy, err = a.policy("policy"); err != nil {
 			return nil, true, err
 		}
-		if base.Policy == nil {
-			return nil, true, errors.New("policy missing")
-		}
 	case "aws_iam_role":
 		base.Type, base.Name, base.ARN = graph.TypeIAMRole, a.str("name"), a.str("arn")
 		base.PermissionsBoundary = a.str("permissions_boundary")
@@ -118,9 +142,6 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		base.Type, base.Name, base.ARN, base.Role = graph.TypeIAMPolicy, a.str("name"), a.str("arn"), a.str("role")
 		if base.Policy, err = a.policy("policy"); err != nil {
 			return nil, true, err
-		}
-		if base.Policy == nil {
-			return nil, true, errors.New("policy missing")
 		}
 	case "aws_iam_role_policy_attachment":
 		base.Type, base.Role, base.PolicyARN = graph.TypeIAMPolicyAttach, a.str("role"), a.str("policy_arn")

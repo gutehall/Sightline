@@ -1,13 +1,17 @@
 package loader
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/gutehall/Sightline/internal/graph"
 )
 
 var update = flag.Bool("update", false, "rewrite golden graphs from the loader")
@@ -31,9 +35,9 @@ func normalize(t *testing.T, v any) any {
 }
 
 func TestFixturesMatchGoldenGraphs(t *testing.T) {
-	for _, name := range []string{"passing", "failing"} {
+	for _, name := range []string{"passing", "failing", "secret"} {
 		t.Run(name, func(t *testing.T) {
-			g, err := LoadTerraformPlan(filepath.Join(fixtures, name, "plan.json"))
+			g, _, err := LoadTerraformPlan(filepath.Join(fixtures, name, "plan.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +65,7 @@ func TestFixturesMatchGoldenGraphs(t *testing.T) {
 }
 
 func TestUnsupportedTypesAreSkippedNotNodes(t *testing.T) {
-	g, err := LoadTerraformPlan(filepath.Join(fixtures, "passing", "plan.json"))
+	g, _, err := LoadTerraformPlan(filepath.Join(fixtures, "passing", "plan.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +80,7 @@ func TestUnsupportedTypesAreSkippedNotNodes(t *testing.T) {
 }
 
 func TestInterfaceEndpointIsSkipped(t *testing.T) {
-	g, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
+	g, _, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
 	  {"address":"aws_vpc_endpoint.i","type":"aws_vpc_endpoint","change":{"actions":["create"],"after":{"vpc_endpoint_type":"Interface"}}}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +91,7 @@ func TestInterfaceEndpointIsSkipped(t *testing.T) {
 }
 
 func TestPlanOnlyChangingSkippedTypesStillLoads(t *testing.T) {
-	g, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
+	g, _, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
 	  {"address":"x.y","type":"aws_lambda_function","change":{"actions":["create"],"after":{}}}]}`))
 	if err != nil || len(g.Resources) != 0 || len(g.Skipped) != 1 {
 		t.Fatalf("g=%+v err=%v", g, err)
@@ -104,7 +108,7 @@ func TestNotATerraformPlanIsInvalid(t *testing.T) {
 		"bad policy json":  `{"format_version":"1.2","resource_changes":[{"address":"a","type":"aws_s3_bucket_policy","change":{"actions":["create"],"after":{"bucket":"b","policy":"{nope"}}}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseTerraformPlan([]byte(in)); !errors.Is(err, ErrInvalidPlan) {
+			if _, _, err := ParseTerraformPlan([]byte(in)); !errors.Is(err, ErrInvalidPlan) {
 				t.Fatalf("err = %v, want ErrInvalidPlan", err)
 			}
 		})
@@ -112,14 +116,14 @@ func TestNotATerraformPlanIsInvalid(t *testing.T) {
 }
 
 func TestMissingFileIsNotAnInvalidPlanError(t *testing.T) {
-	_, err := LoadTerraformPlan("does-not-exist.json")
+	_, _, err := LoadTerraformPlan("does-not-exist.json")
 	if err == nil || errors.Is(err, ErrInvalidPlan) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestSecurityGroupAndNATFields(t *testing.T) {
-	g, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
+	g, _, err := ParseTerraformPlan([]byte(`{"format_version":"1.2","resource_changes":[
 	 {"address":"aws_security_group.s","type":"aws_security_group","change":{"actions":["create"],"after":{"id":"sg-1","vpc_id":"vpc-1",
 	   "ingress":[{"protocol":"tcp","from_port":443,"to_port":443,"cidr_blocks":["10.0.0.0/8"]}],
 	   "egress":[{"protocol":"-1","from_port":0,"to_port":0,"cidr_blocks":["0.0.0.0/0"]}]}}},
@@ -138,5 +142,88 @@ func TestSecurityGroupAndNATFields(t *testing.T) {
 	}
 	if nat.Subnet != "subnet-1" || route.TargetKind != "nat_gateway" || route.Target != "nat-1" {
 		t.Fatalf("nat=%+v route=%+v", nat, route)
+	}
+}
+
+const akia = "AKIAIOSFODNN7EXAMPLE"
+
+func TestSecretTagIsDroppedAndRecorded(t *testing.T) {
+	g, rep, err := LoadTerraformPlan(filepath.Join(fixtures, "secret", "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Dropped) != 1 || rep.Dropped[0].Address != "aws_s3_bucket.data" || rep.Dropped[0].Path != "after.tags.Owner" {
+		t.Fatalf("dropped = %+v", rep.Dropped)
+	}
+	out, _ := json.Marshal(struct {
+		G *graph.Graph
+		R *Report
+	}{g, rep})
+	if bytes.Contains(out, []byte("AKIA")) {
+		t.Fatalf("secret leaked into graph or report: %s", out)
+	}
+	if len(g.Resources) != 1 || g.Resources[0].Name != "sightline-data" {
+		t.Fatalf("resources = %+v", g.Resources)
+	}
+}
+
+func TestSecretInRequiredFieldIsInvalid(t *testing.T) {
+	pem := "-----BEGIN RSA PRIV" + "ATE KEY-----"
+	for name, after := range map[string]string{
+		"policy":      `{"bucket":"b","policy":"` + pem + `"}`,
+		"bucket name": `{"bucket":"` + akia + `","policy":"{}"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := `{"format_version":"1.2","resource_changes":[{"address":"aws_s3_bucket_policy.p","type":"aws_s3_bucket_policy","change":{"actions":["create"],"after":` + after + `}}]}`
+			_, _, err := ParseTerraformPlan([]byte(in))
+			if !errors.Is(err, ErrInvalidPlan) || !errors.Is(err, errSecretRequired) {
+				t.Fatalf("err = %v", err)
+			}
+			if strings.Contains(err.Error(), "AKIA") || strings.Contains(err.Error(), "PRIVATE KEY") {
+				t.Fatalf("error leaks the secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestSecretInAddressIsInvalidWithoutEcho(t *testing.T) {
+	in := `{"format_version":"1.2","resource_changes":[{"address":"x.` + akia + `","type":"aws_s3_bucket","change":{"actions":["create"],"after":{}}}]}`
+	_, _, err := ParseTerraformPlan([]byte(in))
+	if !errors.Is(err, ErrInvalidPlan) || strings.Contains(err.Error(), "AKIA") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSecretInNestedValuesKeysAndLists(t *testing.T) {
+	in := `{"format_version":"1.2","resource_changes":[{"address":"aws_security_group.s","type":"aws_security_group","change":{"actions":["create"],"after":{
+	  "id":"sg-1","description":"` + akia + `","ingress":[{"protocol":"tcp","cidr_blocks":["10.0.0.0/8","` + akia + `"]}],
+	  "tags":{"` + akia + `":"v"}}}}]}`
+	g, rep, err := ParseTerraformPlan([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Dropped) != 3 {
+		t.Fatalf("dropped = %+v", rep.Dropped)
+	}
+	if got := g.Resources[0].Rules[0].CIDRBlocks; len(got) != 1 || got[0] != "10.0.0.0/8" {
+		t.Fatalf("cidr_blocks = %v", got)
+	}
+	for _, d := range rep.Dropped {
+		if strings.Contains(d.Path, "AKIA") {
+			t.Fatalf("path leaks the secret: %q", d.Path)
+		}
+	}
+}
+
+func TestSummaryPrintsNamesAndCountsOnly(t *testing.T) {
+	g, rep, err := LoadTerraformPlan(filepath.Join(fixtures, "secret", "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rep.WriteSummary(&buf, g)
+	want := "skipped type: aws_cloudwatch_log_group (2)\ndropped 1 secret-shaped value(s)\n"
+	if buf.String() != want {
+		t.Fatalf("summary = %q, want %q", buf.String(), want)
 	}
 }
