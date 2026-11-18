@@ -64,7 +64,7 @@ test("an AKIA-shaped value in a graph fails validation", () => {
 });
 
 test("golden verdicts validate against the verdict schema and are ordered", () => {
-  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "path-v2-acl-allow", "path-v2-acl-deny", "path-v2-acl-partial", "path-tgw-egress", "path-interface-endpoint", "path-privatelink", "review-passing", "review-failing", "review-rules-failing", "rules-passing", "rules-failing", "identity-v2-passing", "identity-v2-failing", "identity-v2-session-deny", "identity-v2-rcp-deny"]) {
+  for (const n of ["identity-passing", "identity-failing", "identity-passing-scp-deny", "identity-boundary", "path-passing", "path-failing", "path-noroute", "path-nat", "path-nacl", "path-tgw", "path-firewall", "path-v2-acl-allow", "path-v2-acl-deny", "path-v2-acl-partial", "path-tgw-egress", "path-interface-endpoint", "path-privatelink", "review-passing", "review-failing", "review-rules-failing", "rules-passing", "rules-failing", "identity-v2-passing", "identity-v2-failing", "identity-v2-session-deny", "identity-v2-rcp-deny", "review-v2-passing", "review-v2-failing", "review-v2-session-deny"]) {
     const v = read(`./golden/${n}.verdict.json`);
     assert.ok(validateVerdict(v), `${n}: ${JSON.stringify(validateVerdict.errors)}`);
     const key = (f) => [f.kind, f.subject, f.resource, f.action].join("\u0000");

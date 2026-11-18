@@ -27,6 +27,8 @@ const reviewUsage = `Usage: sightline review [flags] <plan>
 Flags:
   --template <file>    the template a change set applies (required with a change set)
   --scp <file>         a local service control policy JSON file to apply
+  --session-policy <file>  a local session policy JSON file to apply
+  --rcp <file>         a local resource control policy JSON file to apply
   --rules <file>       the architect rule file (required; an empty list is {"version":1,"rules":[]})
   --account-id <id>    fill AWS::AccountId for CloudFormation and CDK inputs
   --region <region>    fill AWS::Region for CloudFormation and CDK inputs
@@ -40,7 +42,7 @@ Exit codes:
 `
 
 type reviewArgs struct {
-	input, template, scp, rules, account, region string
+	input, template, scp, sessionPolicy, rcp, rules, account, region string
 }
 
 func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
@@ -49,6 +51,8 @@ func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&a.template, "template", "", "")
 	fs.StringVar(&a.scp, "scp", "", "")
+	fs.StringVar(&a.sessionPolicy, "session-policy", "", "")
+	fs.StringVar(&a.rcp, "rcp", "", "")
 	fs.StringVar(&a.rules, "rules", "", "")
 	fs.StringVar(&a.account, "account-id", "", "")
 	fs.StringVar(&a.region, "region", "", "")
@@ -109,7 +113,27 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		rep.Dropped = append(rep.Dropped, srep.Dropped...)
 	}
 
-	idf, err := identity.Evaluate(g, identity.Options{})
+	var opts identity.Options
+	for _, f := range []struct {
+		path string
+		load func(string) (graph.RawPolicy, *loader.Report, error)
+		dst  *graph.RawPolicy
+	}{
+		{a.sessionPolicy, loader.LoadSessionPolicy, &opts.SessionPolicy},
+		{a.rcp, loader.LoadResourceControlPolicy, &opts.ResourceControlPolicy},
+	} {
+		if f.path == "" {
+			continue
+		}
+		raw, frep, err := f.load(f.path)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		*f.dst = raw
+		rep.Dropped = append(rep.Dropped, frep.Dropped...)
+	}
+
+	idf, err := identity.Evaluate(g, opts)
 	if err != nil {
 		return fail(stderr, err)
 	}
