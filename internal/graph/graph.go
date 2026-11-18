@@ -22,6 +22,8 @@ const (
 	TypeInternetGateway    = "internet_gateway"
 	TypeVPCGatewayEndpoint = "vpc_gateway_endpoint"
 
+	TypeVPCInterfaceEndpoint = "vpc_interface_endpoint"
+
 	TypeTransitGateway           = "transit_gateway"
 	TypeTransitGatewayAttachment = "transit_gateway_attachment"
 	TypeTransitGatewayRouteTable = "transit_gateway_route_table"
@@ -105,6 +107,10 @@ type Resource struct {
 
 	Service     string   `json:"service,omitempty"`
 	RouteTables []string `json:"route_tables,omitempty"`
+
+	// Interface endpoint: its network interfaces sit in Subnets, guarded by SecurityGroups.
+	SecurityGroups []string `json:"security_group_ids,omitempty"`
+	PrivateDNS     *bool    `json:"private_dns_enabled,omitempty"`
 
 	// Transit Gateway. An attachment lists the subnets it sits in (Subnets) and the Transit
 	// Gateway route table it is associated with (RouteTable). A route in a Transit Gateway route

@@ -198,6 +198,32 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 				base.Rules = append(base.Rules, sgRule(dir, attrs(item)))
 			}
 		}
+	case "aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule":
+		dir := "ingress"
+		if rc.Type == "aws_vpc_security_group_egress_rule" {
+			dir = "egress"
+		}
+		base.Type, base.SecurityGroup = graph.TypeSecurityGroupRule, a.str("security_group_id")
+		rule := graph.SGRule{Direction: dir, Protocol: a.str("ip_protocol")}
+		if v, ok := a.integer("from_port"); ok {
+			rule.FromPort = &v
+		}
+		if v, ok := a.integer("to_port"); ok {
+			rule.ToPort = &v
+		}
+		if v := a.str("cidr_ipv4"); v != "" {
+			rule.CIDRBlocks = []string{v}
+		}
+		if v := a.str("cidr_ipv6"); v != "" {
+			rule.IPv6CIDRs = []string{v}
+		}
+		if v := a.str("referenced_security_group_id"); v != "" {
+			rule.SecurityGroup = []string{v}
+		}
+		if v := a.str("prefix_list_id"); v != "" {
+			rule.PrefixLists = []string{v}
+		}
+		base.Rule = &rule
 	case "aws_security_group_rule":
 		base.Type, base.SecurityGroup = graph.TypeSecurityGroupRule, a.str("security_group_id")
 		rule := sgRule(a.str("type"), a)
@@ -231,8 +257,19 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 	case "aws_internet_gateway":
 		base.Type, base.ID, base.VPCID = graph.TypeInternetGateway, a.str("id"), a.str("vpc_id")
 	case "aws_vpc_endpoint":
+		if a.str("vpc_endpoint_type") == "Interface" {
+			base.Type, base.ID, base.VPCID = graph.TypeVPCInterfaceEndpoint, a.str("id"), a.str("vpc_id")
+			base.Service, base.Subnets, base.SecurityGroups = a.str("service_name"), a.strs("subnet_ids"), a.strs("security_group_ids")
+			if v, ok := a["private_dns_enabled"].(bool); ok {
+				base.PrivateDNS = &v
+			}
+			if base.Policy, err = a.policy("policy"); err != nil {
+				return nil, true, err
+			}
+			break
+		}
 		if a.str("vpc_endpoint_type") != "Gateway" {
-			return nil, false, nil // interface endpoints are out of v1: skipped
+			return nil, false, nil // other endpoint types (Gateway Load Balancer, ...) are skipped
 		}
 		base.Type, base.ID, base.VPCID = graph.TypeVPCGatewayEndpoint, a.str("id"), a.str("vpc_id")
 		base.Service, base.RouteTables = a.str("service_name"), a.strs("route_table_ids")

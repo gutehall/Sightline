@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "terraform"
+  },
+  "resources": [
+    {
+      "address": "aws_subnet.private",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-private",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.1.0/24",
+      "availability_zone": "eu-north-1a",
+      "route_table": "rtb-private"
+    },
+    {
+      "address": "aws_route_table.private",
+      "change": "create",
+      "type": "route_table",
+      "id": "rtb-private",
+      "vpc_id": "vpc-0aaa"
+    },
+    {
+      "address": "aws_subnet.endpoints",
+      "change": "create",
+      "type": "subnet",
+      "id": "subnet-endpoints",
+      "vpc_id": "vpc-0aaa",
+      "cidr_block": "10.0.2.0/24",
+      "availability_zone": "eu-north-1a"
+    },
+    {
+      "address": "aws_security_group.endpoint",
+      "change": "create",
+      "type": "security_group",
+      "id": "sg-endpoint",
+      "vpc_id": "vpc-0aaa",
+      "rules": [
+        {
+          "direction": "ingress",
+          "protocol": "tcp",
+          "from_port": 443,
+          "to_port": 443,
+          "cidr_blocks": [
+            "10.0.0.0/16"
+          ]
+        }
+      ]
+    },
+    {
+      "address": "aws_vpc_endpoint.s3",
+      "change": "create",
+      "type": "vpc_interface_endpoint",
+      "id": "vpce-iface",
+      "vpc_id": "vpc-0aaa",
+      "subnets": [
+        "subnet-endpoints"
+      ],
+      "service": "com.amazonaws.eu-north-1.s3",
+      "security_group_ids": [
+        "sg-endpoint"
+      ],
+      "private_dns_enabled": true
+    }
+  ]
+}

@@ -739,3 +739,200 @@ func TestTerraformLoaderReadsTheTransitGatewayResources(t *testing.T) {
 		t.Fatalf("skipped = %+v", g.Skipped)
 	}
 }
+
+// --- interface endpoints and PrivateLink ---
+
+func TestInterfaceEndpointFixtureIsReachableThroughItsSubnetAndSecurityGroup(t *testing.T) {
+	g := tf(t, "interface-endpoint")
+	f := one(t, g, "aws_subnet.private")
+	want := []string{"subnet:aws_subnet.private", "interface-endpoint:aws_vpc_endpoint.s3", "endpoint-subnet:aws_subnet.endpoints",
+		"security-group:aws_security_group.endpoint (ingress TCP 443 from 10.0.0.0/16)"}
+	if f.Result != verdict.Reachable || !reflect.DeepEqual(f.Evidence, want) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestPrivateLinkServiceThePlanDoesNotDescribeStaysUnknown(t *testing.T) {
+	f := one(t, tf(t, "privatelink"), "aws_subnet.private")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "PrivateLink endpoint aws_vpc_endpoint.partner to service com.amazonaws.vpce.eu-north-1.vpce-svc-0123456789abcdef0 is not described in the plan; it could proxy S3") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func ifaceWorld(mutate func(g *graph.Graph)) *graph.Graph {
+	yes, no := true, false
+	_ = no
+	g := &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "app", Type: graph.TypeSubnet, ID: "s-app", VPCID: "vpc-1", CIDRBlock: "10.0.1.0/24", RouteTable: "rt"},
+		{Address: "rt", Type: graph.TypeRouteTable, ID: "rt"},
+		{Address: "ep-subnet", Type: graph.TypeSubnet, ID: "s-ep", VPCID: "vpc-1", CIDRBlock: "10.0.2.0/24"},
+		{Address: "ep", Type: graph.TypeVPCInterfaceEndpoint, ID: "vpce-1", VPCID: "vpc-1", Service: "com.amazonaws.eu-north-1.s3",
+			Subnets: []string{"s-ep"}, SecurityGroups: []string{"sg-1"}, PrivateDNS: &yes},
+		{Address: "sg", Type: graph.TypeSecurityGroup, ID: "sg-1", Rules: []graph.SGRule{{Direction: "ingress", Protocol: "tcp", FromPort: intp(443), ToPort: intp(443), CIDRBlocks: []string{"10.0.0.0/16"}}}},
+	}}
+	if mutate != nil {
+		mutate(g)
+	}
+	return g
+}
+
+func intp(n int) *int { return &n }
+
+func TestInterfaceEndpointEveryBreak(t *testing.T) {
+	no := false
+	for name, c := range map[string]struct {
+		mutate func(g *graph.Graph)
+		want   string
+		last   string
+	}{
+		"complete":                    {nil, verdict.Reachable, "security-group:sg ("},
+		"endpoint subnet not in plan": {func(g *graph.Graph) { drop(g, "ep-subnet") }, verdict.Unknown, "unknown:the endpoint's subnets are not in the plan"},
+		"endpoint without subnets":    {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.Subnets = nil }) }, verdict.Unknown, "endpoint's subnets are not in the plan"},
+		"private DNS off":             {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.PrivateDNS = &no }) }, verdict.Unknown, "private DNS is not enabled"},
+		"private DNS not given":       {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.PrivateDNS = nil }) }, verdict.Unknown, "whether private DNS is enabled is not in the plan"},
+		"custom endpoint policy": {func(g *graph.Graph) {
+			set(g, "ep", func(r *graph.Resource) {
+				r.Policy = json.RawMessage(`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}`)
+			})
+		}, verdict.Unknown, "interface endpoint policy is not evaluated"},
+		"no security group named":       {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.SecurityGroups = nil }) }, verdict.Unknown, "the VPC default applies"},
+		"security group not in plan":    {func(g *graph.Graph) { drop(g, "sg") }, verdict.Unknown, "security group sg-1 is not in the plan"},
+		"subnet CIDR not in plan":       {func(g *graph.Graph) { set(g, "app", func(r *graph.Resource) { r.CIDRBlock = "" }) }, verdict.Unknown, "the subnet's CIDR is not in the plan"},
+		"VPC of the subnet not in plan": {func(g *graph.Graph) { set(g, "app", func(r *graph.Resource) { r.VPCID = "" }) }, verdict.Unknown, "VPC of the subnet or the endpoint is not in the plan"},
+		"SG allows another CIDR": {func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) { r.Rules[0].CIDRBlocks = []string{"192.168.0.0/16"} })
+		}, verdict.Unreachable, "blocked:no security group on the endpoint allows TCP 443 from the subnet"},
+		"SG allows another port": {func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) { r.Rules[0].FromPort, r.Rules[0].ToPort = intp(80), intp(80) })
+		}, verdict.Unreachable, "blocked:"},
+		"SG allows another protocol": {func(g *graph.Graph) { set(g, "sg", func(r *graph.Resource) { r.Rules[0].Protocol = "udp" }) }, verdict.Unreachable, "blocked:"},
+		"SG only has an egress rule": {func(g *graph.Graph) { set(g, "sg", func(r *graph.Resource) { r.Rules[0].Direction = "egress" }) }, verdict.Unreachable, "blocked:"},
+		"SG source is a security group": {func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) {
+				r.Rules[0].CIDRBlocks, r.Rules[0].SecurityGroup = nil, []string{"sg-workload"}
+			})
+		}, verdict.Unknown, "a security group on the endpoint cannot be proved to allow TCP 443 from the subnet"},
+		"SG source is a prefix list": {func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) { r.Rules[0].CIDRBlocks, r.Rules[0].PrefixLists = nil, []string{"pl-1"} })
+		}, verdict.Unknown, "a security group on the endpoint cannot be proved"},
+		"all traffic rule": {func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) { r.Rules[0].Protocol, r.Rules[0].FromPort, r.Rules[0].ToPort = "-1", nil, nil })
+		}, verdict.Reachable, "ingress TCP 443 from 10.0.0.0/16"},
+		"endpoint in another VPC": {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.VPCID = "vpc-other" }) }, verdict.Unreachable, "missing:route to S3"},
+		"endpoint for another service": {func(g *graph.Graph) {
+			set(g, "ep", func(r *graph.Resource) { r.Service = "com.amazonaws.eu-north-1.ec2" })
+		}, verdict.Unreachable, "missing:route to S3"},
+		"deleted endpoint": {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.Change = "delete" }) }, verdict.Unreachable, "missing:route to S3"},
+	} {
+		f := one(t, ifaceWorld(c.mutate), "app")
+		if f.Result != c.want || !hasEvidence(f, c.last) {
+			t.Errorf("%s: %+v, want %s with %q", name, f, c.want, c.last)
+		}
+	}
+}
+
+func TestOneSecurityGroupThatAllowsIsEnoughAndAMaybeBeatsABlock(t *testing.T) {
+	two := func(second graph.SGRule) *graph.Graph {
+		return ifaceWorld(func(g *graph.Graph) {
+			set(g, "ep", func(r *graph.Resource) { r.SecurityGroups = []string{"sg-1", "sg-2"} })
+			g.Resources = append(g.Resources, graph.Resource{Address: "sg2", Type: graph.TypeSecurityGroup, ID: "sg-2", Rules: []graph.SGRule{second}})
+			set(g, "sg", func(r *graph.Resource) { r.Rules[0].CIDRBlocks = []string{"192.168.0.0/16"} })
+		})
+	}
+	if f := one(t, two(graph.SGRule{Direction: "ingress", Protocol: "tcp", FromPort: intp(443), ToPort: intp(443), CIDRBlocks: []string{"10.0.0.0/8"}}), "app"); f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+	if f := one(t, two(graph.SGRule{Direction: "ingress", Protocol: "tcp", FromPort: intp(443), ToPort: intp(443), SecurityGroup: []string{"sg-x"}}), "app"); f.Result != verdict.Unknown {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestSecurityGroupRulesFromSeparateResourcesAreApplied(t *testing.T) {
+	g := ifaceWorld(func(g *graph.Graph) {
+		set(g, "sg", func(r *graph.Resource) { r.Rules = nil })
+	})
+	if f := one(t, g, "app"); f.Result != verdict.Unreachable {
+		t.Fatalf("with no rule at all: %+v", f)
+	}
+	g.Resources = append(g.Resources, graph.Resource{Address: "rule", Type: graph.TypeSecurityGroupRule, SecurityGroup: "sg-1",
+		Rule: &graph.SGRule{Direction: "ingress", Protocol: "tcp", FromPort: intp(443), ToPort: intp(443), CIDRBlocks: []string{"10.0.0.0/16"}}})
+	if f := one(t, g, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("with a rule resource: %+v", f)
+	}
+}
+
+func TestAnInterfaceEndpointDoesNotNeedARouteAndBaseResultsStillHold(t *testing.T) {
+	// No route table at all for the subnet: the interface endpoint still proves the path.
+	g := ifaceWorld(func(g *graph.Graph) { set(g, "app", func(r *graph.Resource) { r.RouteTable = "" }) })
+	if f := one(t, g, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+	// A path proved by a gateway endpoint route is not downgraded by an unprovable interface endpoint.
+	g = ifaceWorld(func(g *graph.Graph) {
+		set(g, "ep", func(r *graph.Resource) { r.SecurityGroups = nil })
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "gw", Type: graph.TypeVPCGatewayEndpoint, ID: "vpce-gw", Service: "com.amazonaws.eu-north-1.s3"},
+			route("r", "rt", "pl", graph.TargetGatewayEndpoint, "vpce-gw"))
+	})
+	if f := one(t, g, "app"); f.Result != verdict.Reachable || !hasEvidence(f, "gateway-endpoint:gw") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestPrivateLinkKinds(t *testing.T) {
+	for service, want := range map[string]string{
+		"com.amazonaws.eu-north-1.ec2":                verdict.Unreachable, // another AWS service: not S3
+		"com.amazonaws.vpce.eu-north-1.vpce-svc-0abc": verdict.Unknown,
+		"vendor.example.service":                      verdict.Unknown,
+		"com.amazonaws.${AWS::Region}.s3":             verdict.Unknown,
+		"com.amazonaws.eu-north-1.s3":                 verdict.Unknown, // an S3 interface endpoint that cannot be proved (no SG named)
+	} {
+		g := ifaceWorld(func(g *graph.Graph) {
+			set(g, "ep", func(r *graph.Resource) { r.Service, r.SecurityGroups = service, nil })
+		})
+		if f := one(t, g, "app"); f.Result != want {
+			t.Errorf("%s: %+v, want %s", service, f, want)
+		}
+	}
+	// A PrivateLink endpoint in another VPC does not count for this subnet.
+	g := ifaceWorld(func(g *graph.Graph) {
+		set(g, "ep", func(r *graph.Resource) { r.Service, r.VPCID = "vendor.example.service", "vpc-other" })
+	})
+	if f := one(t, g, "app"); f.Result != verdict.Unreachable {
+		t.Errorf("%+v", f)
+	}
+}
+
+func TestInterfaceEndpointCloudFormationGivesTheSameResult(t *testing.T) {
+	tpl := `{"Resources":{
+	 "Sub":{"Type":"AWS::EC2::Subnet","Properties":{"VpcId":"vpc-1","CidrBlock":"10.0.1.0/24"}},
+	 "EpSub":{"Type":"AWS::EC2::Subnet","Properties":{"VpcId":"vpc-1","CidrBlock":"10.0.2.0/24"}},
+	 "Sg":{"Type":"AWS::EC2::SecurityGroup","Properties":{"VpcId":"vpc-1","SecurityGroupIngress":[{"IpProtocol":"tcp","FromPort":443,"ToPort":443,"CidrIp":"10.0.0.0/16"}]}},
+	 "Ep":{"Type":"AWS::EC2::VPCEndpoint","Properties":{"VpcEndpointType":"Interface","VpcId":"vpc-1","ServiceName":"com.amazonaws.eu-north-1.s3",
+	   "SubnetIds":[{"Ref":"EpSub"}],"SecurityGroupIds":[{"Fn::GetAtt":["Sg","GroupId"]}],"PrivateDnsEnabled":true}}}}`
+	g, _, err := loader.ParseCloudFormationTemplate([]byte(tpl), loader.CFNOptions{}, "cloudformation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := one(t, g, "Sub"); f.Result != verdict.Reachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestV1FixturesWithNeitherKeepTheirVerdicts(t *testing.T) {
+	for name, want := range map[string]string{"passing": verdict.Reachable, "noroute": verdict.Unreachable, "nat": verdict.Reachable, "failing": verdict.Unknown, "tgw-egress": verdict.Reachable} {
+		g := tf(t, name)
+		for _, r := range g.Resources {
+			if r.Type == graph.TypeVPCInterfaceEndpoint {
+				t.Fatalf("%s has an interface endpoint", name)
+			}
+		}
+		subject := "aws_subnet.private"
+		if name == "tgw-egress" {
+			subject = "aws_subnet.app"
+		}
+		if f := one(t, g, subject); f.Result != want {
+			t.Errorf("%s: %+v, want %s", name, f, want)
+		}
+	}
+}

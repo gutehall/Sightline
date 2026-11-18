@@ -31,6 +31,9 @@ type index struct {
 	nats      map[string]graph.Resource
 	igws      map[string]graph.Resource
 	subnetBy  map[string]graph.Resource
+	ifaceEPs  []graph.Resource
+	sgs       map[string]graph.Resource
+	sgRules   map[string][]graph.SGRule
 
 	tgws      map[string]graph.Resource
 	tgwAtts   map[string]graph.Resource
@@ -47,6 +50,9 @@ func build(g *graph.Graph) *index {
 		nats:      map[string]graph.Resource{},
 		igws:      map[string]graph.Resource{},
 		subnetBy:  map[string]graph.Resource{},
+
+		sgs:     map[string]graph.Resource{},
+		sgRules: map[string][]graph.SGRule{},
 
 		tgws:      map[string]graph.Resource{},
 		tgwAtts:   map[string]graph.Resource{},
@@ -83,6 +89,10 @@ func build(g *graph.Graph) *index {
 			put(ix.nats, r)
 		case graph.TypeInternetGateway:
 			put(ix.igws, r)
+		case graph.TypeVPCInterfaceEndpoint:
+			ix.ifaceEPs = append(ix.ifaceEPs, r)
+		case graph.TypeSecurityGroup:
+			put(ix.sgs, r)
 		case graph.TypeTransitGateway:
 			put(ix.tgws, r)
 		case graph.TypeTransitGatewayAttachment:
@@ -100,6 +110,10 @@ func build(g *graph.Graph) *index {
 			ix.routes[r.RouteTable] = append(ix.routes[r.RouteTable], r)
 		case graph.TypeTransitGatewayRoute:
 			ix.tgwRoutes[r.RouteTable] = append(ix.tgwRoutes[r.RouteTable], r)
+		case graph.TypeSecurityGroupRule:
+			if r.Rule != nil {
+				ix.sgRules[r.SecurityGroup] = append(ix.sgRules[r.SecurityGroup], *r.Rule)
+			}
 		}
 	}
 	return ix
@@ -140,7 +154,7 @@ func EvaluateS3Reach(g *graph.Graph) []verdict.Finding {
 	return out
 }
 
-func (ix *index) reach(s graph.Resource) (string, []string) {
+func (ix *index) reachBase(s graph.Resource) (string, []string) {
 	hops := []string{"subnet:" + s.Address}
 	if s.RouteTable == "" {
 		// No explicit association: the subnet uses the VPC main route table, which the plan does not show.

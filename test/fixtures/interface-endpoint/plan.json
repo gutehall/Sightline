@@ -1,0 +1,126 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "resource_changes": [
+    {
+      "address": "aws_subnet.private",
+      "mode": "managed",
+      "type": "aws_subnet",
+      "name": "private",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "subnet-private",
+          "vpc_id": "vpc-0aaa",
+          "cidr_block": "10.0.1.0/24",
+          "availability_zone": "eu-north-1a"
+        }
+      }
+    },
+    {
+      "address": "aws_route_table.private",
+      "mode": "managed",
+      "type": "aws_route_table",
+      "name": "private",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "rtb-private",
+          "vpc_id": "vpc-0aaa"
+        }
+      }
+    },
+    {
+      "address": "aws_route_table_association.private",
+      "mode": "managed",
+      "type": "aws_route_table_association",
+      "name": "private",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "subnet_id": "subnet-private",
+          "route_table_id": "rtb-private"
+        }
+      }
+    },
+    {
+      "address": "aws_subnet.endpoints",
+      "mode": "managed",
+      "type": "aws_subnet",
+      "name": "endpoints",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "subnet-endpoints",
+          "vpc_id": "vpc-0aaa",
+          "cidr_block": "10.0.2.0/24",
+          "availability_zone": "eu-north-1a"
+        }
+      }
+    },
+    {
+      "address": "aws_security_group.endpoint",
+      "mode": "managed",
+      "type": "aws_security_group",
+      "name": "endpoint",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "sg-endpoint",
+          "vpc_id": "vpc-0aaa",
+          "ingress": [
+            {
+              "protocol": "tcp",
+              "from_port": 443,
+              "to_port": 443,
+              "cidr_blocks": [
+                "10.0.0.0/16"
+              ]
+            }
+          ],
+          "egress": []
+        }
+      }
+    },
+    {
+      "address": "aws_vpc_endpoint.s3",
+      "mode": "managed",
+      "type": "aws_vpc_endpoint",
+      "name": "s3",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "id": "vpce-iface",
+          "vpc_id": "vpc-0aaa",
+          "vpc_endpoint_type": "Interface",
+          "service_name": "com.amazonaws.eu-north-1.s3",
+          "subnet_ids": [
+            "subnet-endpoints"
+          ],
+          "security_group_ids": [
+            "sg-endpoint"
+          ],
+          "private_dns_enabled": true
+        }
+      }
+    }
+  ]
+}
