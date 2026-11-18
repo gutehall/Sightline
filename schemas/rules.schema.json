@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sightline.dev/schemas/rules.schema.json",
+  "title": "Sightline rule file",
+  "description": "Rule kinds: DM3-882 / docs/decisions/0003-rule-file.md. An empty rule list is valid. Patterns are exact or a single trailing wildcard.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "rules"],
+  "properties": {
+    "version": { "const": 1 },
+    "rules": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/allowedRegions" },
+          { "$ref": "#/$defs/noPublicPath" },
+          { "$ref": "#/$defs/banCrossAccountPrincipal" },
+          { "$ref": "#/$defs/allowPrincipalAction" }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "pattern": {
+      "description": "Exact string, or one trailing '*'.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^*]*\\*?$",
+      "not": { "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}" }
+    },
+    "id": { "$ref": "common.schema.json#/$defs/safeString" },
+    "allowedRegions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "regions"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "const": "allowed_regions" },
+        "regions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$" }
+        }
+      }
+    },
+    "noPublicPath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "bucket"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "const": "no_public_path" },
+        "bucket": { "$ref": "#/$defs/pattern" }
+      }
+    },
+    "banCrossAccountPrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "const": "ban_cross_account_principal" },
+        "bucket": { "$ref": "#/$defs/pattern" }
+      }
+    },
+    "allowPrincipalAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "principal", "action", "bucket"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "const": "allow_principal_action" },
+        "principal": { "$ref": "#/$defs/pattern" },
+        "action": { "type": "string", "pattern": "^s3:[A-Za-z]+$" },
+        "bucket": { "$ref": "#/$defs/pattern" }
+      }
+    }
+  }
+}
