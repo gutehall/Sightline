@@ -329,8 +329,14 @@ func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies
 // principalAction: for each matching bucket, any principal outside the allowed pattern that has
 // an allow for the action denies; one the review could not decide is unknown.
 func (e *evaluator) principalAction(r Rule) []verdict.Finding {
+	if !inActions(r.Action) {
+		// The action is valid in the rule file but the engine does not evaluate it yet. A rule that
+		// produces no finding would pass silently, so it is unknown, which fails.
+		name := firstNonEmpty(r.Resource, r.Bucket)
+		return []verdict.Finding{ruleFinding(r, r.Principal, r.Action, name, verdict.Unknown, "action-not-evaluated:"+r.Action)}
+	}
 	var out []verdict.Finding
-	for _, b := range e.matching(r.Bucket) {
+	for _, b := range e.matching(firstNonEmpty(r.Bucket, r.Resource)) {
 		var denies, unknowns []string
 		considered := 0
 		for _, f := range e.findings {
@@ -361,6 +367,15 @@ func (e *evaluator) principalAction(r Rule) []verdict.Finding {
 		}
 	}
 	return out
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func inActions(a string) bool {

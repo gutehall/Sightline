@@ -24,6 +24,12 @@ const (
 
 	TypeVPCInterfaceEndpoint = "vpc_interface_endpoint"
 
+	// v2: the data plane and network ACLs.
+	TypeKMSKey        = "kms_key"
+	TypeSecret        = "secret"
+	TypeDynamoDBTable = "dynamodb_table"
+	TypeNetworkACL    = "network_acl"
+
 	TypeTransitGateway           = "transit_gateway"
 	TypeTransitGatewayAttachment = "transit_gateway_attachment"
 	TypeTransitGatewayRouteTable = "transit_gateway_route_table"
@@ -75,6 +81,19 @@ type SGRule struct {
 	PrefixLists   []string `json:"prefix_list_ids,omitempty"`
 }
 
+// ACLEntry is one numbered network ACL rule.
+type ACLEntry struct {
+	RuleNumber *int   `json:"rule_number,omitempty"`
+	Direction  string `json:"direction,omitempty"` // "ingress" or "egress"
+	Action     string `json:"action,omitempty"`    // "allow" or "deny"
+	Protocol   string `json:"protocol,omitempty"`
+	CIDRBlock  string `json:"cidr_block,omitempty"`
+	IPv6CIDR   string `json:"ipv6_cidr_block,omitempty"`
+	FromPort   *int   `json:"from_port,omitempty"`
+	ToPort     *int   `json:"to_port,omitempty"`
+	Partial    bool   `json:"partial,omitempty"`
+}
+
 // Resource is one graph node. Which fields are set depends on Type.
 type Resource struct {
 	Address string `json:"address"`
@@ -111,6 +130,12 @@ type Resource struct {
 	// Interface endpoint: its network interfaces sit in Subnets, guarded by SecurityGroups.
 	SecurityGroups []string `json:"security_group_ids,omitempty"`
 	PrivateDNS     *bool    `json:"private_dns_enabled,omitempty"`
+
+	// Network ACL. Subnets are the subnets it is associated with. StatedDirections lists the
+	// directions the plan states ("ingress", "egress"), including a stated empty list. An entry the
+	// plan does not fully state is kept with Partial set.
+	Entries          []ACLEntry `json:"entries,omitempty"`
+	StatedDirections []string   `json:"stated_directions,omitempty"`
 
 	// Transit Gateway. An attachment lists the subnets it sits in (Subnets) and the Transit
 	// Gateway route table it is associated with (RouteTable). A route in a Transit Gateway route

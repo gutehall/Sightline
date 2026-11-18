@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sightline.dev/schemas/graph.schema.json",
   "title": "Sightline normalized graph",
-  "description": "v1 resource set (plus Transit Gateway nodes and interface endpoints): docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
+  "description": "v1 resource set (plus Transit Gateway nodes, interface endpoints, and the v2 data plane (KMS keys, secrets, DynamoDB tables) and network ACLs): docs/decisions/0001-v1-resource-set.md. Holds addresses, ARNs, policy documents, security group rules, and routes only; the raw plan is never copied here.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -143,6 +143,18 @@
         },
         {
           "$ref": "#/$defs/vpcInterfaceEndpoint"
+        },
+        {
+          "$ref": "#/$defs/kmsKey"
+        },
+        {
+          "$ref": "#/$defs/secret"
+        },
+        {
+          "$ref": "#/$defs/dynamodbTable"
+        },
+        {
+          "$ref": "#/$defs/networkAcl"
         }
       ]
     },
@@ -763,6 +775,203 @@
         },
         "policy": {
           "$ref": "common.schema.json#/$defs/policyDocument"
+        }
+      }
+    },
+    "kmsKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "kms_key"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "arn": {
+          "$ref": "#/$defs/str"
+        },
+        "region": {
+          "$ref": "#/$defs/str"
+        },
+        "account_id": {
+          "$ref": "#/$defs/str"
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        }
+      }
+    },
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "secret"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "arn": {
+          "$ref": "#/$defs/str"
+        },
+        "region": {
+          "$ref": "#/$defs/str"
+        },
+        "account_id": {
+          "$ref": "#/$defs/str"
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        }
+      }
+    },
+    "dynamodbTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "dynamodb_table"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "arn": {
+          "$ref": "#/$defs/str"
+        },
+        "region": {
+          "$ref": "#/$defs/str"
+        },
+        "account_id": {
+          "$ref": "#/$defs/str"
+        },
+        "policy": {
+          "$ref": "common.schema.json#/$defs/policyDocument"
+        }
+      }
+    },
+    "aclEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rule_number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32766
+        },
+        "direction": {
+          "enum": [
+            "ingress",
+            "egress"
+          ]
+        },
+        "action": {
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        },
+        "protocol": {
+          "$ref": "#/$defs/str"
+        },
+        "cidr_block": {
+          "$ref": "#/$defs/str"
+        },
+        "ipv6_cidr_block": {
+          "$ref": "#/$defs/str"
+        },
+        "from_port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "to_port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      }
+    },
+    "networkAcl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "type"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/str"
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "type": {
+          "const": "network_acl"
+        },
+        "id": {
+          "$ref": "#/$defs/str"
+        },
+        "vpc_id": {
+          "$ref": "#/$defs/str"
+        },
+        "subnets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/str"
+          }
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/aclEntry"
+          }
+        },
+        "stated_directions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ingress",
+              "egress"
+            ]
+          }
         }
       }
     }
