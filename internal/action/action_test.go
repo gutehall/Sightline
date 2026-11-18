@@ -358,3 +358,102 @@ esac
 		t.Fatal("the binary was added to PATH despite a bad checksum")
 	}
 }
+
+func TestAcceptanceWorkflowChecksBothFixturesAgainstAReleasedBinary(t *testing.T) {
+	w := load(t, ".github/workflows/acceptance.yml")
+	on := get(w, "on").(map[string]any)
+	if _, ok := on["workflow_dispatch"]; !ok {
+		t.Error("acceptance must be runnable by hand for a released version")
+	}
+	if _, ok := on["workflow_run"]; !ok {
+		t.Error("acceptance must run after a release")
+	}
+	if _, ok := on["pull_request"]; ok {
+		t.Error("acceptance needs a published release, so it must not run on pull requests")
+	}
+	if get(w, "permissions", "contents") != "read" {
+		t.Error("acceptance must be read-only")
+	}
+	jobs := get(w, "jobs").(map[string]any)
+	expectFail := map[string]string{
+		"passing-fixture-passes":  "",
+		"failing-fixture-fails":   "test/fixtures/failing/plan.json",
+		"failing-cdk-synth-fails": "test/fixtures/cdk/failing",
+		"broken-plan-fails":       "broken.json",
+	}
+	for name, plan := range expectFail {
+		job, ok := jobs[name]
+		if !ok {
+			t.Errorf("missing job %s", name)
+			continue
+		}
+		var review map[string]any
+		for _, s := range steps(t, map[string]any{"s": job}, "s", "steps") {
+			if s["uses"] == "./" {
+				review = s
+			}
+		}
+		if review == nil {
+			t.Errorf("%s does not run the action", name)
+			continue
+		}
+		with := review["with"].(map[string]any)
+		if !strings.Contains(with["version"].(string), "inputs.version") {
+			t.Errorf("%s does not take the released version as an input", name)
+		}
+		if plan != "" && !strings.Contains(with["plan"].(string), plan) {
+			t.Errorf("%s reviews %v, want %s", name, with["plan"], plan)
+		}
+		failing := plan != ""
+		if failing {
+			if review["continue-on-error"] != true {
+				t.Errorf("%s must continue on error so the job can assert the failure", name)
+			}
+			if !strings.Contains(text(t, ".github/workflows/acceptance.yml"), `test "$OUTCOME" = failure`) {
+				t.Error("no assertion that the check failed")
+			}
+		} else if review["continue-on-error"] != nil {
+			t.Errorf("%s must not tolerate a failure", name)
+		}
+	}
+	raw := text(t, ".github/workflows/acceptance.yml")
+	for _, banned := range []string{"secrets.", "AWS_", "go build", "id-token"} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("acceptance must not use %q", banned)
+		}
+	}
+}
+
+func TestEveryThirdPartyActionIsPinnedToACommit(t *testing.T) {
+	pinned := regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$`)
+	files, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows: %v", err)
+	}
+	for _, f := range files {
+		w := load(t, filepath.Join(".github", "workflows", filepath.Base(f)))
+		for name, job := range get(w, "jobs").(map[string]any) {
+			for _, s := range steps(t, map[string]any{"j": job}, "j", "steps") {
+				use, _ := s["uses"].(string)
+				if use == "" || use == "./" {
+					continue
+				}
+				if !pinned.MatchString(use) {
+					t.Errorf("%s job %s: %q is not pinned to a full commit SHA", filepath.Base(f), name, use)
+				}
+			}
+		}
+	}
+}
+
+func TestAcceptanceAfterAReleaseOnlyRunsForThisRepositorysOwnTagPush(t *testing.T) {
+	raw := text(t, ".github/workflows/acceptance.yml")
+	for _, want := range []string{
+		"github.event.workflow_run.event == 'push'",
+		"github.event.workflow_run.head_repository.full_name == github.repository",
+	} {
+		if strings.Count(raw, want) != 4 {
+			t.Errorf("every job must require %q", want)
+		}
+	}
+}

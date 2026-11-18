@@ -1,0 +1,143 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Resources": {
+    "DataBucketE3889A50": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketName": "sightline-data"
+      }
+    },
+    "DataBucketPolicyA1B2C3D4": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "DataBucketE3889A50"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "Access",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::222222222222:root"
+              },
+              "Action": "s3:GetObject",
+              "Resource": {
+                "Fn::Sub": "${DataBucketE3889A50.Arn}/*"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AppRoleF4E3D2C1": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "app",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "app-read",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadData",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        {
+                          "Fn::GetAtt": [
+                            "DataBucketE3889A50",
+                            "Arn"
+                          ]
+                        },
+                        "/*"
+                      ]
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "PrivateSubnet9A8B7C6D": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": "vpc-0aaa",
+        "CidrBlock": "10.0.1.0/24",
+        "AvailabilityZone": "eu-north-1a"
+      }
+    },
+    "PrivateRouteTable1F2E3D4C": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": "vpc-0aaa"
+      }
+    },
+    "PrivateAssociation5B6A7988": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "PrivateSubnet9A8B7C6D"
+        },
+        "RouteTableId": {
+          "Ref": "PrivateRouteTable1F2E3D4C"
+        }
+      }
+    },
+    "IgwC0FFEE02": {
+      "Type": "AWS::EC2::InternetGateway"
+    },
+    "IgwAttachmentBEEF0001": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": "vpc-0aaa",
+        "InternetGatewayId": {
+          "Ref": "IgwC0FFEE02"
+        }
+      }
+    },
+    "InternetRouteDEADBEEF": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "PrivateRouteTable1F2E3D4C"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "IgwC0FFEE02"
+        }
+      }
+    },
+    "CDKMetadata": {
+      "Type": "AWS::CDK::Metadata",
+      "Properties": {
+        "Analytics": "v2:deflate64:H4sIAAAAAAAA"
+      }
+    }
+  },
+  "Parameters": {
+    "BootstrapVersion": {
+      "Type": "AWS::SSM::Parameter::Value<String>",
+      "Default": "/cdk-bootstrap/hnb659fds/version"
+    }
+  }
+}
