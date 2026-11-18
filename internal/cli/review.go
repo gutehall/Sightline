@@ -27,11 +27,16 @@ const reviewUsage = `Usage: sightline review [flags] <plan>
 Flags:
   --template <file>    the template a change set applies (required with a change set)
   --scp <file>         a local service control policy JSON file to apply
-  --rules <file>       the architect rule file
+  --rules <file>       the architect rule file (required; an empty list is {"version":1,"rules":[]})
   --account-id <id>    fill AWS::AccountId for CloudFormation and CDK inputs
   --region <region>    fill AWS::Region for CloudFormation and CDK inputs
 
 The verdict is printed to stdout as JSON. Nothing is written to disk and nothing is sent anywhere.
+
+Exit codes:
+  0  the plan and the rule file are valid and no rule fails
+  1  one or more rules fail (unknown counts as a failure: a rule that needs a proof is not given the benefit of the doubt)
+  2  the plan, the SCP file, or the rule file is missing, cannot be read, or fails validation
 `
 
 type reviewArgs struct {
@@ -80,13 +85,15 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		return ExitUsage
 	}
 
+	// A review with no rule file cannot fail, so it must not quietly pass: the file is required.
+	if a.rules == "" {
+		fmt.Fprint(stderr, "sightline review: a rule file is required (--rules <file>); an empty list is {\"version\":1,\"rules\":[]}\n")
+		return ExitUsage
+	}
 	// The rule file is validated before the plan is loaded and before any finding is judged.
-	var rs []rules.Rule
-	if a.rules != "" {
-		var err error
-		if rs, err = rules.Load(a.rules); err != nil {
-			return fail(stderr, err)
-		}
+	rs, err := rules.Load(a.rules)
+	if err != nil {
+		return fail(stderr, err)
 	}
 
 	g, rep, err := loadInput(a)
@@ -117,6 +124,16 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
 		return fail(stderr, err)
+	}
+
+	// The verdict above names each failing rule (rule_id) and finding (id). Repeat them on stderr
+	// so a CI log shows why the check failed without opening the JSON.
+	failed := rules.Failed(v.Findings)
+	for _, f := range failed {
+		fmt.Fprintf(stderr, "FAIL %s: %s (%s)\n", f.RuleID, f.ID, f.Result)
+	}
+	if len(failed) > 0 {
+		return ExitFail
 	}
 	return ExitOK
 }
