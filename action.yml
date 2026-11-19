@@ -16,6 +16,14 @@ inputs:
     description: Path to a local service control policy JSON file to apply. Optional.
     required: false
     default: ""
+  session-policy:
+    description: Path to a local session policy JSON file to apply, in the checked-out repository. Optional. Without it the findings say the session policy was not applied.
+    required: false
+    default: ""
+  rcp:
+    description: Path to a local resource control policy JSON file to apply, in the checked-out repository. Optional. Without it the findings say the resource control policy was not applied.
+    required: false
+    default: ""
   template:
     description: The template a CloudFormation change set applies. Required with a change set.
     required: false
@@ -102,6 +110,8 @@ runs:
         SIGHTLINE_PLAN: ${{ inputs.plan }}
         SIGHTLINE_RULES: ${{ inputs.rules }}
         SIGHTLINE_SCP: ${{ inputs.scp }}
+        SIGHTLINE_SESSION_POLICY: ${{ inputs.session-policy }}
+        SIGHTLINE_RCP: ${{ inputs.rcp }}
         SIGHTLINE_TEMPLATE: ${{ inputs.template }}
         SIGHTLINE_ACCOUNT_ID: ${{ inputs.account-id }}
         SIGHTLINE_REGION: ${{ inputs.region }}
@@ -113,18 +123,35 @@ runs:
         args=(review "$SIGHTLINE_PLAN" --rules "$SIGHTLINE_RULES")
         if [ "$SIGHTLINE_LIVE" = "true" ]; then cmd=sightline-live; args+=(--live); fi
         [ -n "$SIGHTLINE_SCP" ] && args+=(--scp "$SIGHTLINE_SCP")
+        [ -n "${SIGHTLINE_SESSION_POLICY:-}" ] && args+=(--session-policy "$SIGHTLINE_SESSION_POLICY")
+        [ -n "${SIGHTLINE_RCP:-}" ] && args+=(--rcp "$SIGHTLINE_RCP")
         [ -n "$SIGHTLINE_TEMPLATE" ] && args+=(--template "$SIGHTLINE_TEMPLATE")
         [ -n "$SIGHTLINE_ACCOUNT_ID" ] && args+=(--account-id "$SIGHTLINE_ACCOUNT_ID")
         [ -n "$SIGHTLINE_REGION" ] && args+=(--region "$SIGHTLINE_REGION")
 
+        # The verdict is kept in a file so the failed rules can be annotated from it, and is then
+        # printed unchanged: stdout stays the JSON verdict.
+        verdict="$(mktemp)"
         status=0
-        "$cmd" "${args[@]}" || status=$?
+        "$cmd" "${args[@]}" > "$verdict" || status=$?
+        cat "$verdict"
         echo "exit-code=$status" >> "$GITHUB_OUTPUT"
 
         # Exit 1 and exit 2 both fail the check; the message says which it was.
         case "$status" in
           0) ;;
-          1) echo "::error::Sightline review failed: one or more rules failed. See the FAIL lines above." ;;
+          1)
+            echo "::error::Sightline review failed: one or more rules failed. See the FAIL lines above."
+            # One annotation per failed rule finding, with the rule, subject, action, resource,
+            # result and evidence. The text comes from the plan, so it is escaped for workflow commands.
+            if ! jq -r '
+              def esc: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+              .findings[] | select(.kind == "rule" and .result != "allow")
+              | "::error::" + ("rule \(.rule_id) failed: subject \(.subject), action \(.action), resource \(.resource), result \(.result). Evidence: \(.evidence | join("; "))" | esc)
+            ' "$verdict" 2>/dev/null; then
+              echo "::warning::Sightline could not read the verdict to annotate each failed rule."
+            fi
+            ;;
           2) echo "::error::Sightline review could not run: the plan, the SCP file, or the rule file is missing, unreadable, or invalid." ;;
           *) echo "::error::Sightline exited with unexpected status $status." ;;
         esac

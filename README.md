@@ -63,7 +63,7 @@ jobs:
           rules: infra/sightline-rules.yaml
 ```
 
-Pin third-party actions to a full commit SHA, as above. Inputs: `version`, `plan`, `rules` (all required), and `scp`, `template`, `account-id`, `region`, `token`, `live` (optional). Pass `token: ${{ github.token }}` only if the Sightline releases are not public; it is used to download the release and nothing else. The `exit-code` output holds the review's exit code. `live: "true"` installs the live build and runs with `--live`; it sends resource ids to the AWS API (see above) and uses the credentials already in the job's environment. Exit 1 and exit 2 both fail the check.
+Pin third-party actions to a full commit SHA, as above. Inputs: `version`, `plan`, `rules` (all required), and `scp`, `session-policy`, `rcp`, `template`, `account-id`, `region`, `token`, `live` (optional). `session-policy` and `rcp` take a local file and pass `--session-policy` and `--rcp`; without them the findings say the layer was not applied. Pass `token: ${{ github.token }}` only if the Sightline releases are not public; it is used to download the release and nothing else. The `exit-code` output holds the review's exit code. `live: "true"` installs the live build and runs with `--live`; it sends resource ids to the AWS API (see above) and uses the credentials already in the job's environment. Each failed rule is annotated on the pull request with its rule id, subject, action, resource, result, and evidence. Exit 1 and exit 2 both fail the check.
 
 ## Exit codes
 
