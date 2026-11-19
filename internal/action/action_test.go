@@ -232,7 +232,8 @@ func script(t *testing.T, name string) string {
 
 func runScript(t *testing.T, body string, env map[string]string, path string) (int, string) {
 	t.Helper()
-	cmd := exec.Command("bash", "-c", body)
+	// GitHub runs a composite step with `bash -e -o pipefail`, so a step that returns non-zero stops here too.
+	cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", body)
 	cmd.Env = []string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + t.TempDir()}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)

@@ -126,8 +126,9 @@ runs:
         add_each() {
           local flag="$1" line
           while IFS= read -r line || [ -n "$line" ]; do
-            [ -n "$line" ] && args+=("$flag" "$line")
+            if [ -n "$line" ]; then args+=("$flag" "$line"); fi
           done <<< "$2"
+          return 0
         }
         add_each --scp "$SIGHTLINE_SCP"
         add_each --session-policy "${SIGHTLINE_SESSION_POLICY:-}"
