@@ -367,15 +367,31 @@ type layerResult struct {
 
 func (l layerResult) ref(s policy.Statement) string { return l.name + ":" + s.Ref() }
 
+// requestFacts are the condition facts the graph holds for a request: the account of the principal
+// and the region of the resource. The request path (VPC, endpoint) and the source account are not
+// part of an identity request, so conditions on them stay undecided.
+func requestFacts(principal, resource string) policy.Facts {
+	var f policy.Facts
+	if a := accountOfPrincipal(principal); a != "" && !strings.Contains(a, "${") {
+		f.PrincipalAccount = a
+	}
+	if p := strings.Split(resource, ":"); len(p) >= 4 && p[0] == "arn" {
+		if r := p[3]; r != "" && !strings.ContainsAny(r, "*?$") {
+			f.RequestedRegion = r
+		}
+	}
+	return f
+}
+
 // evalLayer applies statements to a request. principal is nil for layers with no Principal element.
-func evalLayer(name string, sts []policy.Statement, action, res string, principal *string) layerResult {
+func evalLayer(name string, sts []policy.Statement, action, res string, principal *string, f policy.Facts) layerResult {
 	l := layerResult{name: name}
 	for _, s := range sts {
 		ms := []policy.Match{s.Action(action), s.Resource(res)}
 		if principal != nil {
 			ms = append(ms, s.Principal(*principal))
 		}
-		m := s.Applies(ms...)
+		m := s.AppliesWith(f, ms...)
 		switch {
 		case s.Effect == "Deny" && m == policy.Yes:
 			l.denyYes = append(l.denyYes, l.ref(s))
@@ -420,17 +436,18 @@ func (c config) markers(external bool) []string {
 func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 	res := t.requestResource(action)
 	arn := ro.node.ARN
+	facts := requestFacts(arn, res)
 
-	id := evalLayer(LayerIdentity, ro.statements, action, res, nil)
+	id := evalLayer(LayerIdentity, ro.statements, action, res, nil, facts)
 	for _, a := range ro.unresolved {
 		id.unresolved = append(id.unresolved, "attachment:"+a)
 	}
-	rs := evalLayer(t.Kind, t.pol, action, res, &arn)
+	rs := evalLayer(t.Kind, t.pol, action, res, &arn, facts)
 
 	required := []layerResult{id}
 	all := []layerResult{id, rs}
 	if ro.hasBoundary {
-		bd := evalLayer(LayerBoundary, ro.boundary, action, res, nil)
+		bd := evalLayer(LayerBoundary, ro.boundary, action, res, nil, facts)
 		if ro.boundaryUnresolved != "" {
 			bd.unresolved = append(bd.unresolved, "unresolved:"+ro.boundaryUnresolved)
 		}
@@ -438,19 +455,19 @@ func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 		all = append(all, bd)
 	}
 	if c.scpApplied {
-		sc := evalLayer(LayerSCP, c.scp, action, res, nil)
+		sc := evalLayer(LayerSCP, c.scp, action, res, nil, facts)
 		all = append(all, sc)
 		if c.scpAllowList {
 			required = append(required, sc)
 		}
 	}
 	if c.sessionApplied {
-		se := evalLayer(LayerSession, c.session, action, res, nil)
+		se := evalLayer(LayerSession, c.session, action, res, nil, facts)
 		required = append(required, se)
 		all = append(all, se)
 	}
 	if c.rcpApplied {
-		rc := evalLayer(LayerRCP, c.rcp, action, res, &arn)
+		rc := evalLayer(LayerRCP, c.rcp, action, res, &arn, facts)
 		all = append(all, rc)
 		if c.rcpAllowList {
 			required = append(required, rc)
@@ -476,7 +493,7 @@ func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 		if !t.hasPolicy {
 			return done(verdict.Unknown, []string{KindKey + ":" + policyAbsent})
 		}
-		direct, directMaybe := keyDirectAllow(t.pol, action, res, arn)
+		direct, directMaybe := keyDirectAllow(t.pol, action, res, arn, facts)
 		switch {
 		case len(direct) > 0:
 			// The key policy names the role itself: no identity Allow is needed.
@@ -538,12 +555,12 @@ func without(ls []layerResult, name string) []layerResult {
 
 // keyDirectAllow returns the key policy statements that Allow the action for a principal they name
 // directly, as opposed to the account root.
-func keyDirectAllow(sts []policy.Statement, action, res, arn string) (yes, maybe []string) {
+func keyDirectAllow(sts []policy.Statement, action, res, arn string, f policy.Facts) (yes, maybe []string) {
 	for _, s := range sts {
 		if s.Effect != "Allow" {
 			continue
 		}
-		switch s.Applies(s.Action(action), s.Resource(res), s.PrincipalDirect(arn)) {
+		switch s.AppliesWith(f, s.Action(action), s.Resource(res), s.PrincipalDirect(arn)) {
 		case policy.Yes:
 			yes = append(yes, KindKey+":"+s.Ref())
 		case policy.Maybe:
@@ -595,6 +612,7 @@ func externalPrincipals(t target, known map[string]bool, accounts map[string]boo
 
 func (c config) evalExternal(principal string, t target, action string) verdict.Finding {
 	res := t.requestResource(action)
+	facts := requestFacts(principal, res)
 	l := layerResult{name: t.Kind}
 	apply := func(layer layerResult, sts []policy.Statement) layerResult {
 		for _, s := range sts {
@@ -608,7 +626,7 @@ func (c config) evalExternal(principal string, t target, action string) verdict.
 			} else {
 				pm = s.Principal(principal)
 			}
-			m := s.Applies(s.Action(action), s.Resource(res), pm)
+			m := s.AppliesWith(facts, s.Action(action), s.Resource(res), pm)
 			switch {
 			case s.Effect == "Deny" && m == policy.Yes:
 				layer.denyYes = append(layer.denyYes, layer.ref(s))

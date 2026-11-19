@@ -133,3 +133,57 @@ func TestPrincipalDirectNamesTheRoleItselfNotTheAccountRoot(t *testing.T) {
 		}
 	}
 }
+
+func condStatement(t *testing.T, cond string) Statement {
+	t.Helper()
+	sts, err := Parse([]byte(`{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*","Condition":`+cond+`}]}`), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sts[0]
+}
+
+func TestAClosedSetOfConditionsIsDecidedFromTheFacts(t *testing.T) {
+	f := Facts{PrincipalAccount: "111111111111", RequestedRegion: "eu-north-1", SourceVpce: "vpce-1", SourceVpc: "vpc-1"}
+	cases := map[string]struct {
+		cond string
+		want Match
+	}{
+		"account equals":                     {`{"StringEquals":{"aws:PrincipalAccount":"111111111111"}}`, Yes},
+		"account differs":                    {`{"StringEquals":{"aws:PrincipalAccount":"222222222222"}}`, No},
+		"one of a list":                      {`{"StringEquals":{"aws:SourceVpce":["vpce-9","vpce-1"]}}`, Yes},
+		"not equals true":                    {`{"StringNotEquals":{"aws:RequestedRegion":"us-east-1"}}`, Yes},
+		"not equals false":                   {`{"StringNotEquals":{"aws:RequestedRegion":"eu-north-1"}}`, No},
+		"for any value":                      {`{"ForAnyValue:StringEquals":{"aws:SourceVpc":["vpc-1"]}}`, Yes},
+		"key case is ignored":                {`{"StringEquals":{"AWS:SourceVpce":"vpce-1"}}`, Yes},
+		"two keys both hold":                 {`{"StringEquals":{"aws:SourceVpce":"vpce-1","aws:RequestedRegion":"eu-north-1"}}`, Yes},
+		"a fact the graph lacks":             {`{"StringEquals":{"aws:SourceAccount":"111111111111"}}`, Maybe},
+		"a key outside the set":              {`{"StringEquals":{"aws:PrincipalOrgID":"o-1"}}`, Maybe},
+		"an operator outside":                {`{"StringLike":{"aws:RequestedRegion":"eu-*"}}`, Maybe},
+		"Null":                               {`{"Null":{"aws:SourceVpce":"false"}}`, Maybe},
+		"ForAllValues":                       {`{"ForAllValues:StringEquals":{"aws:SourceVpce":"vpce-1"}}`, Maybe},
+		"SecureTransport":                    {`{"Bool":{"aws:SecureTransport":"true"}}`, Maybe},
+		"one undecided key":                  {`{"StringEquals":{"aws:SourceVpce":"vpce-1","aws:PrincipalOrgID":"o-1"}}`, Maybe},
+		"an undecided key beats a false one": {`{"StringEquals":{"aws:SourceVpce":"vpce-9","aws:PrincipalOrgID":"o-1"}}`, Maybe},
+		"a placeholder value":                {`{"StringEquals":{"aws:SourceVpce":"${Endpoint}"}}`, Maybe},
+		"an unreadable block":                {`"x"`, Maybe},
+	}
+	for name, c := range cases {
+		if got := condStatement(t, c.cond).Condition(f); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+	s := condStatement(t, `{"StringEquals":{"aws:SourceVpce":"vpce-1"}}`)
+	if got := s.AppliesWith(f, Yes, Yes); got != Yes {
+		t.Errorf("a proved condition keeps Yes: %v", got)
+	}
+	if got := s.AppliesWith(Facts{}, Yes, Yes); got != Maybe {
+		t.Errorf("an undecided condition downgrades Yes: %v", got)
+	}
+	if got := condStatement(t, `{"StringEquals":{"aws:SourceVpce":"vpce-9"}}`).AppliesWith(f, Yes, Yes); got != No {
+		t.Errorf("a false condition makes the statement not apply: %v", got)
+	}
+	if got := (Statement{}).AppliesWith(f, Yes, Yes); got != Yes {
+		t.Errorf("no Condition keeps today's result: %v", got)
+	}
+}
