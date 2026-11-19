@@ -49,9 +49,23 @@ const (
 
 // Options are the local policy files a review is given beside the plan. An empty one is not applied,
 // and every finding says so. The SCP is on the graph (g.SCP).
+//
+// SCPs and RCPs stack: each file is one layer (decision 0008). g.SCP and ResourceControlPolicy are the
+// first layer of each, and SCPs and RCPs hold the layers after them. SessionPolicy applies to every
+// role; a SessionBinding applies to the role it names.
 type Options struct {
 	SessionPolicy         graph.RawPolicy
 	ResourceControlPolicy graph.RawPolicy
+
+	SCPs            []graph.RawPolicy
+	RCPs            []graph.RawPolicy
+	SessionBindings []SessionBinding
+}
+
+// SessionBinding is a session policy that applies to one role, named by its name or its ARN.
+type SessionBinding struct {
+	Role   string
+	Policy graph.RawPolicy
 }
 
 // Target is a resource the engine judges.
@@ -291,30 +305,28 @@ func Evaluate(g *graph.Graph, o Options) ([]verdict.Finding, error) {
 	}
 
 	cfg := config{}
-	for name, f := range map[string]struct {
-		raw  graph.RawPolicy
-		set  func(sts []policy.Statement, allowList bool)
-		what string
-	}{
-		LayerSCP:     {g.SCP, func(s []policy.Statement, al bool) { cfg.scp, cfg.scpApplied, cfg.scpAllowList = s, true, al }, "scp"},
-		LayerSession: {o.SessionPolicy, func(s []policy.Statement, al bool) { cfg.session, cfg.sessionApplied = s, true }, "session policy"},
-		LayerRCP:     {o.ResourceControlPolicy, func(s []policy.Statement, al bool) { cfg.rcp, cfg.rcpApplied, cfg.rcpAllowList = s, true, al }, "resource control policy"},
-	} {
-		if len(f.raw) == 0 {
-			continue
-		}
-		sts, err := policy.Parse(f.raw, f.what)
+	if cfg.scp, err = layersOf(LayerSCP, "scp", append([]graph.RawPolicy{g.SCP}, o.SCPs...)); err != nil {
+		return nil, err
+	}
+	if cfg.rcp, err = layersOf(LayerRCP, "resource control policy", append([]graph.RawPolicy{o.ResourceControlPolicy}, o.RCPs...)); err != nil {
+		return nil, err
+	}
+	if len(o.SessionPolicy) > 0 {
+		l, err := parseLayer(LayerSession, o.SessionPolicy, "session policy")
 		if err != nil {
 			return nil, err
 		}
-		al := false
-		for _, s := range sts {
-			if s.Effect == "Allow" {
-				al = true
-			}
+		cfg.session = &l
+	}
+	for _, b := range o.SessionBindings {
+		l, err := parseLayer(LayerSession, b.Policy, "session policy")
+		if err != nil {
+			return nil, err
 		}
-		f.set(sts, al)
-		_ = name
+		if cfg.bound == nil {
+			cfg.bound = map[string]policyLayer{}
+		}
+		cfg.bound[b.Role] = l
 	}
 
 	planAccounts := map[string]bool{}
@@ -351,13 +363,70 @@ func Evaluate(g *graph.Graph, o Options) ([]verdict.Finding, error) {
 	return out, nil
 }
 
+// policyLayer is one parsed policy file. An allow-list layer (any Allow statement) must also allow.
+type policyLayer struct {
+	name      string
+	sts       []policy.Statement
+	allowList bool
+}
+
+func parseLayer(name string, raw graph.RawPolicy, what string) (policyLayer, error) {
+	sts, err := policy.Parse(raw, what)
+	if err != nil {
+		return policyLayer{}, err
+	}
+	l := policyLayer{name: name, sts: sts}
+	for _, s := range sts {
+		if s.Effect == "Allow" {
+			l.allowList = true
+		}
+	}
+	return l, nil
+}
+
+// layersOf parses the files that are given, in order. With several layers the evidence names each one:
+// scp:1:<sid>, scp:2:<sid>. With one it stays scp:<sid>.
+func layersOf(name, what string, raws []graph.RawPolicy) ([]policyLayer, error) {
+	var given []graph.RawPolicy
+	for _, r := range raws {
+		if len(r) > 0 {
+			given = append(given, r)
+		}
+	}
+	var out []policyLayer
+	for i, r := range given {
+		n, w := name, what
+		if len(given) > 1 {
+			n, w = fmt.Sprintf("%s:%d", name, i+1), fmt.Sprintf("%s %d", what, i+1)
+		}
+		l, err := parseLayer(n, r, w)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
 type config struct {
-	scp                      []policy.Statement
-	scpApplied, scpAllowList bool
-	session                  []policy.Statement
-	sessionApplied           bool
-	rcp                      []policy.Statement
-	rcpApplied, rcpAllowList bool
+	scp     []policyLayer
+	rcp     []policyLayer
+	session *policyLayer           // applies to every role
+	bound   map[string]policyLayer // applies to the role it names, by name or ARN
+}
+
+// sessionFor returns the session policy that applies to a role: the one bound to it, else the one that
+// applies to every role.
+func (c config) sessionFor(ro role) (policyLayer, bool) {
+	for _, k := range []string{ro.node.Name, ro.node.ARN} {
+		if l, ok := c.bound[k]; ok && k != "" {
+			return l, true
+		}
+	}
+	if c.session != nil {
+		return *c.session, true
+	}
+	return policyLayer{}, false
 }
 
 // layerResult is what one layer says about one request. Refs carry the layer name.
@@ -424,15 +493,15 @@ func finding(subject, action string, t target, result string, evidence ...string
 }
 
 // markers lists the layers that were not applied, in a fixed order.
-func (c config) markers(external bool) []string {
+func (c config) markers(external, session bool) []string {
 	var out []string
-	if !external && !c.scpApplied {
+	if !external && len(c.scp) == 0 {
 		out = append(out, scpNotApplied)
 	}
-	if !external && !c.sessionApplied {
+	if !external && !session {
 		out = append(out, sessionNA)
 	}
-	if !c.rcpApplied {
+	if len(c.rcp) == 0 {
 		out = append(out, rcpNA)
 	}
 	return out
@@ -459,28 +528,29 @@ func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 		required = append(required, bd)
 		all = append(all, bd)
 	}
-	if c.scpApplied {
-		sc := evalLayer(LayerSCP, c.scp, action, res, nil, facts)
-		all = append(all, sc)
-		if c.scpAllowList {
-			required = append(required, sc)
+	for _, sc := range c.scp {
+		l := evalLayer(sc.name, sc.sts, action, res, nil, facts)
+		all = append(all, l)
+		if sc.allowList {
+			required = append(required, l)
 		}
 	}
-	if c.sessionApplied {
-		se := evalLayer(LayerSession, c.session, action, res, nil, facts)
+	sess, hasSession := c.sessionFor(ro)
+	if hasSession {
+		se := evalLayer(LayerSession, sess.sts, action, res, nil, facts)
 		required = append(required, se)
 		all = append(all, se)
 	}
-	if c.rcpApplied {
-		rc := evalLayer(LayerRCP, c.rcp, action, res, &arn, facts)
+	for _, rcp := range c.rcp {
+		rc := evalLayer(rcp.name, rcp.sts, action, res, &arn, facts)
 		all = append(all, rc)
-		if c.rcpAllowList {
+		if rcp.allowList {
 			required = append(required, rc)
 		}
 	}
 
 	done := func(result string, ev []string) verdict.Finding {
-		return finding(ro.subject, action, t, result, append(ev, c.markers(false)...)...)
+		return finding(ro.subject, action, t, result, append(ev, c.markers(false, hasSession)...)...)
 	}
 
 	var denyYes, denyMaybe []string
@@ -646,14 +716,20 @@ func (c config) evalExternal(principal string, t target, action string) verdict.
 		return layer
 	}
 	l = apply(l, t.pol)
-	var rc layerResult
-	if c.rcpApplied {
-		rc = apply(layerResult{name: LayerRCP}, c.rcp)
+	var rcs []layerResult
+	for _, r := range c.rcp {
+		rcs = append(rcs, apply(layerResult{name: r.name}, r.sts))
 	}
-	mk := c.markers(true)
+	mk := c.markers(true, false)
 
-	denyYes := append(append([]string{}, l.denyYes...), rc.denyYes...)
-	denyMaybe := append(append([]string{}, l.denyMaybe...), rc.denyMaybe...)
+	denyYes := append([]string{}, l.denyYes...)
+	denyMaybe := append([]string{}, l.denyMaybe...)
+	var allowYes []string
+	for _, rc := range rcs {
+		denyYes = append(denyYes, rc.denyYes...)
+		denyMaybe = append(denyMaybe, rc.denyMaybe...)
+		allowYes = append(allowYes, rc.allowYes...)
+	}
 	switch {
 	case len(denyYes) > 0:
 		return finding(principal, action, t, verdict.Deny, append(denyYes, mk...)...)
@@ -661,13 +737,15 @@ func (c config) evalExternal(principal string, t target, action string) verdict.
 		return finding(principal, action, t, verdict.Unknown, append(denyMaybe, mk...)...)
 	case len(l.allowYes) > 0:
 		// An RCP allow-list must also allow.
-		if c.rcpApplied && c.rcpAllowList && len(rc.allowYes) == 0 {
-			if len(rc.allowMaybe) > 0 {
-				return finding(principal, action, t, verdict.Unknown, append(rc.allowMaybe, mk...)...)
+		for i, rc := range rcs {
+			if c.rcp[i].allowList && len(rc.allowYes) == 0 {
+				if len(rc.allowMaybe) > 0 {
+					return finding(principal, action, t, verdict.Unknown, append(rc.allowMaybe, mk...)...)
+				}
+				return finding(principal, action, t, verdict.Deny, append([]string{rc.name + ":" + implicitDeny}, mk...)...)
 			}
-			return finding(principal, action, t, verdict.Deny, append([]string{LayerRCP + ":" + implicitDeny}, mk...)...)
 		}
-		return finding(principal, action, t, verdict.Allow, append(append(l.allowYes, rc.allowYes...), mk...)...)
+		return finding(principal, action, t, verdict.Allow, append(append(l.allowYes, allowYes...), mk...)...)
 	case len(l.allowMaybe) > 0:
 		return finding(principal, action, t, verdict.Unknown, append(l.allowMaybe, mk...)...)
 	}

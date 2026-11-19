@@ -22,6 +22,8 @@ sightline review changeset.json --template template.json --rules rules.yaml   # 
 sightline review cdk.out --rules rules.yaml                 # a CDK synth directory
 sightline review plan.json --rules rules.yaml --scp scp.json  # also apply a local SCP file
 sightline review plan.json --rules rules.yaml --session-policy session.json --rcp rcp.json  # and session / resource control policies
+sightline review plan.json --rules rules.yaml --scp root.json --scp ou.json --scp account.json  # stack SCPs as layers (also --rcp)
+sightline review plan.json --rules rules.yaml --session-policy app=app-session.json  # bind a session policy to one role
 ```
 
 The verdict is printed to stdout as JSON: one finding per principal, action, and resource (S3 buckets, KMS keys, Secrets Manager secrets, DynamoDB tables), and one per subnet path, including any network ACL on it. Every role finding says which layers (SCP, session policy, resource control policy) were not applied. Secret-shaped values in the plan are dropped before anything is evaluated. Skipped resource types are listed by name and count on stderr. Nothing is written to disk.
@@ -63,7 +65,7 @@ jobs:
           rules: infra/sightline-rules.yaml
 ```
 
-Pin third-party actions to a full commit SHA, as above. Inputs: `version`, `plan`, `rules` (all required), and `scp`, `session-policy`, `rcp`, `template`, `account-id`, `region`, `token`, `live` (optional). `session-policy` and `rcp` take a local file and pass `--session-policy` and `--rcp`; without them the findings say the layer was not applied. Pass `token: ${{ github.token }}` only if the Sightline releases are not public; it is used to download the release and nothing else. The `exit-code` output holds the review's exit code. `live: "true"` installs the live build and runs with `--live`; it sends resource ids to the AWS API (see above) and uses the credentials already in the job's environment. Each failed rule is annotated on the pull request with its rule id, subject, action, resource, result, and evidence. Exit 1 and exit 2 both fail the check.
+Pin third-party actions to a full commit SHA, as above. Inputs: `version`, `plan`, `rules` (all required), and `scp`, `session-policy`, `rcp`, `template`, `account-id`, `region`, `token`, `live` (optional). `scp`, `session-policy`, and `rcp` take one value per line and pass one flag for each: several `scp` or `rcp` paths stack as layers (a Deny in any layer denies; a layer with an Allow must also allow), and `session-policy` takes a path for every role or `role=path` for one role. Without them the findings say the layer was not applied. Pass `token: ${{ github.token }}` only if the Sightline releases are not public; it is used to download the release and nothing else. The `exit-code` output holds the review's exit code. `live: "true"` installs the live build and runs with `--live`; it sends resource ids to the AWS API (see above) and uses the credentials already in the job's environment. Each failed rule is annotated on the pull request with its rule id, subject, action, resource, result, and evidence. Exit 1 and exit 2 both fail the check.
 
 ## Exit codes
 
