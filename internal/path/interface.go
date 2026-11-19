@@ -29,8 +29,7 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 	var maybe [][]string
 	var notes []string
 	for _, ep := range ix.ifaceEPs {
-		kind := serviceKind(ep.Service)
-		if kind != s3Service {
+		if ix.kindOf(ep.Service) != thisService {
 			continue
 		}
 		m, ev := ix.evalInterfaceEndpoint(s, ep)
@@ -54,7 +53,7 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 
 	if result == verdict.Unreachable {
 		for _, ep := range ix.ifaceEPs {
-			if serviceKind(ep.Service) != privateLinkService || !sameVPCOrUnknown(s, ep) {
+			if ix.kindOf(ep.Service) != privateLinkService || !sameVPCOrUnknown(s, ep) {
 				continue
 			}
 			return verdict.Unknown, append(evidence, "unknown:PrivateLink endpoint "+ep.Address+" to service "+ep.Service+
@@ -68,22 +67,22 @@ type serviceClass int
 
 const (
 	otherAWSService serviceClass = iota
-	s3Service
+	thisService                  // an endpoint for the service the index judges
 	privateLinkService
 )
 
 // serviceKind classifies an endpoint's service name. An AWS service looks like
 // com.amazonaws.<region>.<service>. Anything else, including com.amazonaws.vpce.<region>.vpce-svc-...,
 // is a PrivateLink service.
-func serviceKind(service string) serviceClass {
+func (ix *index) kindOf(service string) serviceClass {
 	if strings.Contains(service, "${") {
 		return privateLinkService // not resolved: cannot be called an AWS service
 	}
 	if !strings.HasPrefix(service, "com.amazonaws.") || strings.Contains(service, ".vpce.") || strings.Contains(service, "vpce-svc-") {
 		return privateLinkService
 	}
-	if strings.HasSuffix(service, ".s3") {
-		return s3Service
+	if strings.HasSuffix(service, ix.svc.suffix) {
+		return thisService
 	}
 	return otherAWSService
 }
@@ -128,8 +127,11 @@ func (ix *index) evalInterfaceEndpoint(s, ep graph.Resource) (policy.Match, []st
 	}
 
 	// Its policy.
-	if full, why := endpointPolicy(ep); !full {
-		undecided = append(undecided, "unknown:"+strings.Replace(why, "gateway endpoint", "interface endpoint", 1))
+	switch m, why := ix.endpointPolicy(ep); m {
+	case policy.No:
+		return policy.No, append(ev, "blocked:interface "+why)
+	case policy.Maybe:
+		undecided = append(undecided, "unknown:interface "+why)
 	}
 
 	// Its security groups: allow TCP 443 from the subnet's CIDR.
@@ -166,7 +168,7 @@ func (ix *index) endpointSecurityGroups(s, ep graph.Resource) (policy.Match, []s
 			continue
 		}
 		rules := append(append([]graph.SGRule{}, sg.Rules...), ix.sgRulesOf(sg)...)
-		m, why := allowsHTTPSFrom(rules, subnet)
+		m, why := ix.allowsHTTPSFrom(rules, subnet)
 		switch m {
 		case policy.Yes:
 			return policy.Yes, append(ev, "security-group:"+sg.Address+" ("+why+")")
@@ -192,9 +194,11 @@ func (ix *index) sgRulesOf(sg graph.Resource) []graph.SGRule {
 }
 
 // allowsHTTPSFrom reports whether ingress rules allow TCP 443 from a subnet's CIDR. A rule whose
-// source is another security group or a prefix list is Maybe: the workload's security group and the
-// list's contents are not in the plan.
-func allowsHTTPSFrom(rules []graph.SGRule, subnet netip.Prefix) (policy.Match, string) {
+// source is another security group is Maybe: the workload's security group is not in the plan. A
+// prefix list is matched like a CIDR on the rule when the plan states its CIDRs: a CIDR that holds
+// the whole subnet allows, a list that holds none of it does not, and a CIDR that covers only part
+// of the subnet leaves the answer Maybe. A list the plan does not state is Maybe.
+func (ix *index) allowsHTTPSFrom(rules []graph.SGRule, subnet netip.Prefix) (policy.Match, string) {
 	best, why := policy.No, "no ingress rule for TCP 443 from this subnet"
 	for _, r := range rules {
 		if r.Direction != "ingress" || !coversPort443(r) {
@@ -205,8 +209,23 @@ func allowsHTTPSFrom(rules []graph.SGRule, subnet netip.Prefix) (policy.Match, s
 				return policy.Yes, "ingress TCP 443 from " + c
 			}
 		}
-		if len(r.SecurityGroup) > 0 || len(r.PrefixLists) > 0 {
-			best, why = policy.Maybe, "ingress TCP 443 from a security group or prefix list, which cannot be matched to the subnet"
+		for _, id := range r.PrefixLists {
+			ps, ok := ix.prefixCIDRs(id)
+			if !ok {
+				best, why = policy.Maybe, "ingress TCP 443 from prefix list "+id+", whose CIDRs the plan does not state"
+				continue
+			}
+			for _, p := range ps {
+				switch {
+				case p.Contains(subnet.Addr()) && p.Bits() <= subnet.Bits():
+					return policy.Yes, "ingress TCP 443 from " + p.String() + " in prefix list " + id
+				case p.Overlaps(subnet):
+					best, why = policy.Maybe, "ingress TCP 443 from "+p.String()+" in prefix list "+id+", which covers only part of the subnet"
+				}
+			}
+		}
+		if len(r.SecurityGroup) > 0 {
+			best, why = policy.Maybe, "ingress TCP 443 from a security group, which cannot be matched to the subnet"
 		}
 	}
 	return best, why

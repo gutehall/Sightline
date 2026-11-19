@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 
 	"github.com/gutehall/Sightline/internal/graph"
 	"github.com/gutehall/Sightline/internal/live"
@@ -115,12 +116,16 @@ func TestEveryCallThatReachedTheServerIsAllowedAndOnlyReads(t *testing.T) {
 	_, _ = api.InternetGateway(ctx, fakeaws.IGW)
 	_, _ = api.NATGateway(ctx, fakeaws.NAT)
 	_, _ = api.VPCEndpoint(ctx, fakeaws.VPCE)
+	_, _ = api.NetworkACLFor(ctx, fakeaws.Subnet)
+	_, _ = api.PrefixList(ctx, fakeaws.Prefix)
+	_, _ = api.SecurityGroup(ctx, fakeaws.SG)
+	_, _ = api.KeyPolicy(ctx, fakeaws.Key)
 	for _, a := range srv.Actions() {
 		if !AllowedOperations[a] || !(strings.HasPrefix(a, "Get") || strings.HasPrefix(a, "Describe")) {
 			t.Fatalf("a call that is not a get or a describe reached the server: %s", a)
 		}
 	}
-	if len(srv.Actions()) != 7 {
+	if len(srv.Actions()) != 11 {
 		t.Fatalf("actions = %v", srv.Actions())
 	}
 }
@@ -154,6 +159,27 @@ func TestAWriteCallIsRefusedBeforeItIsSent(t *testing.T) {
 		"CreateAccessKey":   func() error { _, err := api.iam.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{}); return err }(),
 		"DescribeInstances": func() error { _, err := api.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{}); return err }(),
 		"ListUsers":         func() error { _, err := api.iam.ListUsers(ctx, &iam.ListUsersInput{}); return err }(),
+		"ScheduleKeyDeletion": func() error {
+			_, err := api.kms.ScheduleKeyDeletion(ctx, &kms.ScheduleKeyDeletionInput{KeyId: aws.String(fakeaws.Key)})
+			return err
+		}(),
+		"PutKeyPolicy": func() error {
+			_, err := api.kms.PutKeyPolicy(ctx, &kms.PutKeyPolicyInput{KeyId: aws.String(fakeaws.Key), Policy: aws.String("{}")})
+			return err
+		}(),
+		"Decrypt": func() error { _, err := api.kms.Decrypt(ctx, &kms.DecryptInput{}); return err }(),
+		"AuthorizeSecurityGroupIngress": func() error {
+			_, err := api.ec2.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{GroupId: aws.String(fakeaws.SG)})
+			return err
+		}(),
+		"ModifyManagedPrefixList": func() error {
+			_, err := api.ec2.ModifyManagedPrefixList(ctx, &ec2.ModifyManagedPrefixListInput{PrefixListId: aws.String(fakeaws.Prefix)})
+			return err
+		}(),
+		"ReplaceNetworkAclEntry": func() error {
+			_, err := api.ec2.ReplaceNetworkAclEntry(ctx, &ec2.ReplaceNetworkAclEntryInput{NetworkAclId: aws.String(fakeaws.ACL)})
+			return err
+		}(),
 		"GetAccountAuthorizationDetails": func() error {
 			_, err := api.iam.GetAccountAuthorizationDetails(ctx, &iam.GetAccountAuthorizationDetailsInput{})
 			return err
@@ -169,8 +195,8 @@ func TestAWriteCallIsRefusedBeforeItIsSent(t *testing.T) {
 	}
 }
 
-func TestTheAllowedOperationsAreExactlyTheSevenReads(t *testing.T) {
-	want := []string{"DescribeInternetGateways", "DescribeNatGateways", "DescribeRouteTables", "DescribeSubnets", "DescribeVpcEndpoints", "GetPolicy", "GetPolicyVersion"}
+func TestTheAllowedOperationsAreExactlyTheElevenReads(t *testing.T) {
+	want := []string{"DescribeInternetGateways", "DescribeNatGateways", "DescribeNetworkAcls", "DescribeRouteTables", "DescribeSecurityGroupRules", "DescribeSubnets", "DescribeVpcEndpoints", "GetKeyPolicy", "GetManagedPrefixListEntries", "GetPolicy", "GetPolicyVersion"}
 	var got []string
 	for op := range AllowedOperations {
 		got = append(got, op)
@@ -195,7 +221,7 @@ func TestTheAdapterSourceCallsOnlyAllowedOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`c\.(?:iam|ec2)\.([A-Za-z]+)\(`)
+	re := regexp.MustCompile(`c\.(?:iam|ec2|kms)\.([A-Za-z]+)\(`)
 	seen := map[string]bool{}
 	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
 		seen[m[1]] = true
@@ -273,5 +299,77 @@ func TestEnrichThroughTheRealAdapterResolvesAManagedPolicyAndAPath(t *testing.T)
 	}
 	if !gotPolicy || !gotEndpoint {
 		t.Fatalf("policy %v endpoint %v", gotPolicy, gotEndpoint)
+	}
+}
+
+func TestNetworkACLsPrefixListsSecurityGroupsAndKeyPoliciesAreReadAndMapped(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	api := newAPI(t, srv)
+	ctx := context.Background()
+
+	acl, err := api.NetworkACLFor(ctx, fakeaws.Subnet)
+	if err != nil || acl.ID != fakeaws.ACL || acl.VPCID != fakeaws.VPC || !reflect.DeepEqual(acl.Subnets, []string{fakeaws.Subnet}) || len(acl.Entries) != 4 {
+		t.Fatalf("%+v %v", acl, err)
+	}
+	e := acl.Entries[0]
+	if e.Direction != "egress" || e.Action != "allow" || e.Protocol != "tcp" || e.CIDRBlock != "0.0.0.0/0" || *e.RuleNumber != 100 || *e.FromPort != 443 || *e.ToPort != 443 || e.Partial {
+		t.Fatalf("entry = %+v", e)
+	}
+	if last := acl.Entries[3]; last.Direction != "ingress" || last.Action != "deny" || last.Protocol != "-1" || *last.RuleNumber != 32767 || last.FromPort != nil {
+		t.Fatalf("the implicit deny entry = %+v", last)
+	}
+
+	pl, err := api.PrefixList(ctx, fakeaws.Prefix)
+	if err != nil || !reflect.DeepEqual(pl, live.PrefixListInfo{ID: fakeaws.Prefix, CIDRs: []string{"10.1.0.0/16", "10.2.0.0/16"}}) {
+		t.Fatalf("%+v %v", pl, err)
+	}
+	if _, err := api.PrefixList(ctx, "pl-0000000000000000"); !errors.Is(err, live.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+
+	sg, err := api.SecurityGroup(ctx, fakeaws.SG)
+	if err != nil || sg.ID != fakeaws.SG || len(sg.Rules) != 3 {
+		t.Fatalf("%+v %v", sg, err)
+	}
+	if r := sg.Rules[0]; r.Direction != "ingress" || r.Protocol != "tcp" || *r.FromPort != 443 || !reflect.DeepEqual(r.CIDRBlocks, []string{"10.0.0.0/16"}) {
+		t.Fatalf("rule 0 = %+v", r)
+	}
+	if r := sg.Rules[1]; !reflect.DeepEqual(r.PrefixLists, []string{fakeaws.Prefix}) {
+		t.Fatalf("rule 1 = %+v", r)
+	}
+	if r := sg.Rules[2]; r.Direction != "egress" || r.Protocol != "-1" || r.FromPort != nil || r.ToPort != nil {
+		t.Fatalf("rule 2 = %+v", r)
+	}
+
+	doc, err := api.KeyPolicy(ctx, fakeaws.Key)
+	if err != nil || !strings.Contains(string(doc), `"Sid":"Root"`) || !strings.HasPrefix(string(doc), "{") {
+		t.Fatalf("%s %v", doc, err)
+	}
+	if _, err := api.KeyPolicy(ctx, "ffffffff-ffff-ffff-ffff-ffffffffffff"); !errors.Is(err, live.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, a := range srv.Actions() {
+		if !AllowedOperations[a] {
+			t.Fatalf("a call outside the allow list reached the server: %s", a)
+		}
+	}
+}
+
+func TestADeniedCallForTheNewReadsIsClassifiedWithoutTheServicesMessage(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	srv.Deny = true
+	api := newAPI(t, srv)
+	ctx := context.Background()
+	errs := map[string]error{}
+	_, errs["acl"] = api.NetworkACLFor(ctx, fakeaws.Subnet)
+	_, errs["prefix list"] = api.PrefixList(ctx, fakeaws.Prefix)
+	_, errs["security group"] = api.SecurityGroup(ctx, fakeaws.SG)
+	_, errs["key policy"] = api.KeyPolicy(ctx, fakeaws.Key)
+	for name, err := range errs {
+		if !errors.Is(err, live.ErrDenied) || strings.Contains(err.Error(), "AKIA") {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

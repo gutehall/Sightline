@@ -44,6 +44,7 @@ Rule file fields, by kind:
 | Kind | Fields |
 |------|--------|
 | `allowed_regions` | `regions` |
-| `no_public_path` | `bucket` |
-| `ban_cross_account_principal` | optional `bucket` (default: every bucket) |
+| `no_public_path` | `bucket` (S3) or `resource` (a key, secret, or table; same judgment as a bucket) |
+| `ban_cross_account_principal` | optional `bucket` (default: every bucket), optional `resource` (a key, secret, or table: judges its own policy) |
 | `allow_principal_action` | `principal`, `action`, `bucket` |
+| `require_path` | `service` (`s3`, `kms`, `secretsmanager`, or `dynamodb`), `subnet` (pattern): every matching subnet must be proved to reach the service (decision 0007) |

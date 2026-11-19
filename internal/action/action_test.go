@@ -72,7 +72,7 @@ func TestActionIsACompositeWithTheDocumentedInputs(t *testing.T) {
 			t.Errorf("input %s must be required", name)
 		}
 	}
-	for _, name := range []string{"scp", "template", "account-id", "region"} {
+	for _, name := range []string{"scp", "session-policy", "rcp", "template", "account-id", "region"} {
 		if _, ok := in[name]; !ok {
 			t.Errorf("missing input %s", name)
 		}
@@ -129,7 +129,7 @@ func TestActionUsesNoCredentialsAndNoScriptInjection(t *testing.T) {
 
 func TestActionFailsTheCheckOnExitOneAndTwo(t *testing.T) {
 	raw := text(t, "action.yml")
-	for _, want := range []string{`"$cmd" "${args[@]}" || status=$?`, `exit "$status"`, "1) echo", "2) echo"} {
+	for _, want := range []string{`"$cmd" "${args[@]}" > "$verdict" || status=$?`, `exit "$status"`, "1)\n", "2) echo"} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("action.yml does not contain %q", want)
 		}
@@ -622,5 +622,105 @@ func TestReadmeStatesWhatTheLiveFlagSends(t *testing.T) {
 	}
 	if strings.Contains(text(t, "docs/review-boundary.md"), "out of v1 and lives in the later project") {
 		t.Error("the boundary doc still says the live read is out of scope")
+	}
+}
+
+func TestReviewStepPassesTheSessionPolicyAndTheRCPOnlyWhenSet(t *testing.T) {
+	run := script(t, "Review")
+	env := func(session, rcp string) map[string]string {
+		return map[string]string{
+			"GITHUB_OUTPUT":  filepath.Join(t.TempDir(), "output"),
+			"SIGHTLINE_PLAN": "plan.json", "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": "false",
+			"SIGHTLINE_SESSION_POLICY": session, "SIGHTLINE_RCP": rcp,
+		}
+	}
+	for name, c := range map[string]struct {
+		session, rcp string
+		want         string
+	}{
+		"neither":      {"", "", "review plan.json --rules r.yaml"},
+		"both":         {"s.json", "rcp.json", "review plan.json --rules r.yaml --session-policy s.json --rcp rcp.json"},
+		"session only": {"s.json", "", "review plan.json --rules r.yaml --session-policy s.json"},
+		"rcp only":     {"", "rcp.json", "review plan.json --rules r.yaml --rcp rcp.json"},
+	} {
+		dir, argsFile := fakeSightline(t, 0)
+		if code, out := runScript(t, run, env(c.session, c.rcp), dir); code != 0 {
+			t.Fatalf("%s: exit %d: %s", name, code, out)
+		}
+		raw, _ := os.ReadFile(argsFile)
+		if got := strings.Join(strings.Fields(string(raw)), " "); got != c.want {
+			t.Errorf("%s: args = %q, want %q", name, got, c.want)
+		}
+	}
+	// A missing file is the CLI's exit 2, and the step keeps it and fails the check.
+	dir, _ := fakeSightline(t, 2)
+	if code, out := runScript(t, run, env("missing.json", ""), dir); code != 2 || !strings.Contains(out, "could not run") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+// fakeSightlineVerdict is a sightline that prints a verdict on stdout and exits with exit.
+func fakeSightlineVerdict(t *testing.T, exit int, verdict string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "verdict.json"), []byte(verdict), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\ncat " + filepath.Join(dir, "verdict.json") + "\nexit " + strconv.Itoa(exit) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "sightline"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestReviewStepAnnotatesEachFailedRuleAndKeepsStdoutTheVerdict(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq is not installed; GitHub-hosted runners have it")
+	}
+	run := script(t, "Review")
+	verdict := `{"version":1,"findings":[
+	  {"id":"path:a:reach-s3:s3","kind":"path","subject":"a","action":"reach-s3","resource":"s3","result":"unreachable","evidence":["missing:route"]},
+	  {"id":"rule:r1:a","kind":"rule","rule_id":"r1","subject":"aws_subnet.a","action":"reach-s3","resource":"bucket-b","result":"unknown","evidence":["unknown:100% of it","second line\nhere"]},
+	  {"id":"rule:r2:b","kind":"rule","rule_id":"r2","subject":"role-x","action":"s3:GetObject","resource":"bucket-b","result":"deny","evidence":["identity:implicit-deny"]},
+	  {"id":"rule:r3:c","kind":"rule","rule_id":"r3","subject":"c","action":"a","resource":"r","result":"allow","evidence":["ok"]}]}`
+	env := map[string]string{
+		"GITHUB_OUTPUT":  filepath.Join(t.TempDir(), "output"),
+		"SIGHTLINE_PLAN": "plan.json", "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_SCP": "", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": "false",
+	}
+	dir := fakeSightlineVerdict(t, 1, verdict)
+	code, out := runScript(t, run, env, dir+":"+filepath.Dir(jq))
+	if code != 1 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	var annotations []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "::error::rule ") {
+			annotations = append(annotations, l)
+		}
+	}
+	want := []string{
+		"::error::rule r1 failed: subject aws_subnet.a, action reach-s3, resource bucket-b, result unknown. Evidence: unknown:100%25 of it; second line%0Ahere",
+		"::error::rule r2 failed: subject role-x, action s3:GetObject, resource bucket-b, result deny. Evidence: identity:implicit-deny",
+	}
+	if strings.Join(annotations, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("annotations:\n%s\nwant:\n%s", strings.Join(annotations, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(out, `"findings"`) || !strings.Contains(out, "Sightline review failed") {
+		t.Fatalf("the verdict or the summary is missing: %s", out)
+	}
+
+	// A passing review emits no annotation, and the verdict is still printed.
+	pass := fakeSightlineVerdict(t, 0, `{"version":1,"findings":[{"id":"rule:r:a","kind":"rule","rule_id":"r","subject":"a","action":"b","resource":"c","result":"allow","evidence":["ok"]}]}`)
+	code, out = runScript(t, run, env, pass+":"+filepath.Dir(jq))
+	if code != 0 || strings.Contains(out, "::error::") || !strings.Contains(out, `"findings"`) {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+
+	// An unreadable verdict is a warning, never a pass: the exit code is still 1.
+	bad := fakeSightlineVerdict(t, 1, `not json`)
+	code, out = runScript(t, run, env, bad+":"+filepath.Dir(jq))
+	if code != 1 || !strings.Contains(out, "::warning::Sightline could not read the verdict") {
+		t.Fatalf("exit %d: %s", code, out)
 	}
 }

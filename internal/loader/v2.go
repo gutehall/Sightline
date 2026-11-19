@@ -19,6 +19,7 @@ type v2Folds struct {
 	tablePolicy  map[string]graph.RawPolicy // table arn or name
 	aclSubnets   map[string][]string        // acl id -> subnet ids
 	aclEntries   map[string][]graph.ACLEntry
+	prefixCIDRs  map[string][]string // prefix list id -> CIDRs from separate entry resources
 }
 
 func newV2Folds() *v2Folds {
@@ -29,6 +30,7 @@ func newV2Folds() *v2Folds {
 		tablePolicy:  map[string]graph.RawPolicy{},
 		aclSubnets:   map[string][]string{},
 		aclEntries:   map[string][]graph.ACLEntry{},
+		prefixCIDRs:  map[string][]string{},
 	}
 }
 
@@ -68,6 +70,13 @@ func (f *v2Folds) apply(g *graph.Graph) {
 					n.Policy = p
 				}
 			}
+		case graph.TypePrefixList:
+			for _, k := range []string{n.ID, n.Address} {
+				if k != "" {
+					n.CIDRs = appendUnique(n.CIDRs, f.prefixCIDRs[k]...)
+				}
+			}
+			sort.Strings(n.CIDRs)
 		case graph.TypeNetworkACL:
 			done := map[string]bool{}
 			for _, k := range []string{n.ID, n.Address} {

@@ -23,18 +23,38 @@ const (
 
 const defaultRoute = "0.0.0.0/0"
 
+// service is an AWS service a subnet's path is judged for. S3 is the v1 path; KMS, Secrets Manager,
+// and DynamoDB follow decision 0007.
+type service struct {
+	name    string   // the resource of the path finding, and the action's suffix: reach-<name>
+	label   string   // how evidence names the service
+	suffix  string   // an endpoint's service name ends with this
+	gateway bool     // the service has gateway endpoints
+	actions []string // what an endpoint policy must allow
+	arn     string   // the resource an endpoint policy is judged against
+}
+
+var (
+	s3Svc      = service{"s3", "S3", ".s3", true, []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"}, "arn:aws:s3:::*"}
+	kmsSvc     = service{"kms", "KMS", ".kms", false, []string{"kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"}, "arn:aws:kms:*:*:key/*"}
+	secretsSvc = service{"secretsmanager", "Secrets Manager", ".secretsmanager", false, []string{"secretsmanager:GetSecretValue"}, "arn:aws:secretsmanager:*:*:secret:*"}
+	dynamoSvc  = service{"dynamodb", "DynamoDB", ".dynamodb", true, []string{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan"}, "arn:aws:dynamodb:*:*:table/*"}
+)
+
 type index struct {
-	subnets   []graph.Resource
-	tables    map[string]graph.Resource // by id and by address
-	routes    map[string][]graph.Resource
-	endpoints map[string]graph.Resource
-	nats      map[string]graph.Resource
-	igws      map[string]graph.Resource
-	subnetBy  map[string]graph.Resource
-	acls      []graph.Resource // modeled network ACLs
-	ifaceEPs  []graph.Resource
-	sgs       map[string]graph.Resource
-	sgRules   map[string][]graph.SGRule
+	svc         service // the service this index judges paths to
+	subnets     []graph.Resource
+	tables      map[string]graph.Resource // by id and by address
+	routes      map[string][]graph.Resource
+	endpoints   map[string]graph.Resource
+	nats        map[string]graph.Resource
+	igws        map[string]graph.Resource
+	subnetBy    map[string]graph.Resource
+	acls        []graph.Resource // modeled network ACLs
+	ifaceEPs    []graph.Resource
+	sgs         map[string]graph.Resource
+	prefixLists map[string]graph.Resource // by id and by address
+	sgRules     map[string][]graph.SGRule
 
 	tgws      map[string]graph.Resource
 	tgwAtts   map[string]graph.Resource
@@ -45,6 +65,7 @@ type index struct {
 
 func build(g *graph.Graph) *index {
 	ix := &index{
+		svc:       s3Svc,
 		tables:    map[string]graph.Resource{},
 		routes:    map[string][]graph.Resource{},
 		endpoints: map[string]graph.Resource{},
@@ -52,8 +73,9 @@ func build(g *graph.Graph) *index {
 		igws:      map[string]graph.Resource{},
 		subnetBy:  map[string]graph.Resource{},
 
-		sgs:     map[string]graph.Resource{},
-		sgRules: map[string][]graph.SGRule{},
+		sgs:         map[string]graph.Resource{},
+		prefixLists: map[string]graph.Resource{},
+		sgRules:     map[string][]graph.SGRule{},
 
 		tgws:      map[string]graph.Resource{},
 		tgwAtts:   map[string]graph.Resource{},
@@ -96,6 +118,8 @@ func build(g *graph.Graph) *index {
 			ix.ifaceEPs = append(ix.ifaceEPs, r)
 		case graph.TypeSecurityGroup:
 			put(ix.sgs, r)
+		case graph.TypePrefixList:
+			put(ix.prefixLists, r)
 		case graph.TypeTransitGateway:
 			put(ix.tgws, r)
 		case graph.TypeTransitGatewayAttachment:
@@ -125,8 +149,22 @@ func build(g *graph.Graph) *index {
 // EvaluateS3Reach gives one finding per subnet in the graph: reachable, unreachable, or unknown.
 // Evidence is the hop list. For unreachable, the last entry is "missing:<hop>"; for unknown, it is
 // "unknown:<why>". A resource the plan deletes is not part of the result.
-func EvaluateS3Reach(g *graph.Graph) []verdict.Finding {
+func EvaluateS3Reach(g *graph.Graph) []verdict.Finding { return evaluate(g, s3Svc) }
+
+// EvaluateServiceReach gives one finding per subnet for each of KMS, Secrets Manager, and DynamoDB,
+// in the same shape as EvaluateS3Reach (decision 0007).
+func EvaluateServiceReach(g *graph.Graph) []verdict.Finding {
+	var out []verdict.Finding
+	for _, svc := range []service{kmsSvc, secretsSvc, dynamoSvc} {
+		out = append(out, evaluate(g, svc)...)
+	}
+	verdict.Sort(out)
+	return out
+}
+
+func evaluate(g *graph.Graph, svc service) []verdict.Finding {
 	ix := build(g)
+	ix.svc = svc
 	unmodeled := unmodeledACLs(g)
 	var out []verdict.Finding
 	for _, s := range ix.subnets {
@@ -149,11 +187,11 @@ func EvaluateS3Reach(g *graph.Graph) []verdict.Finding {
 			result = verdict.Unknown
 		}
 		out = append(out, verdict.Finding{
-			ID:       fmt.Sprintf("path:%s:%s:%s", s.Address, Action, Resource),
+			ID:       fmt.Sprintf("path:%s:reach-%s:%s", s.Address, svc.name, svc.name),
 			Kind:     verdict.KindPath,
 			Subject:  s.Address,
-			Action:   Action,
-			Resource: Resource,
+			Action:   "reach-" + svc.name,
+			Resource: svc.name,
 			Result:   result,
 			Evidence: evidence,
 		})
@@ -178,7 +216,7 @@ func (ix *index) reachBase(s graph.Resource) (string, []string) {
 
 	// A route to something the model does not understand (Transit Gateway, peering, a network
 	// interface, ...) could carry S3 traffic unless its destination is private address space.
-	if r, ok := unmodeledRoute(routes); ok {
+	if r, ok := ix.unmodeledRoute(routes); ok {
 		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
 	}
 
@@ -191,19 +229,28 @@ func (ix *index) reachBase(s graph.Resource) (string, []string) {
 		if !ok {
 			return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:endpoint "+r.Target+" is not in the plan; it may be an interface endpoint or a firewall, which are not modeled")
 		}
-		if !strings.HasSuffix(ep.Service, ".s3") {
+		if !ix.svc.gateway || !strings.HasSuffix(ep.Service, ix.svc.suffix) {
 			continue // an endpoint for another service
 		}
 		hops = append(hops, "route:"+r.Address)
-		switch full, why := endpointPolicy(ep); {
-		case !full:
-			return verdict.Unknown, append(hops, "gateway-endpoint:"+ep.Address, "unknown:"+why)
+		switch m, why := ix.endpointPolicy(ep); m {
+		case policy.No:
+			return verdict.Unreachable, append(hops, "gateway-endpoint:"+ep.Address, "blocked:gateway "+why)
+		case policy.Maybe:
+			return verdict.Unknown, append(hops, "gateway-endpoint:"+ep.Address, "unknown:gateway "+why)
 		}
 		return verdict.Reachable, append(hops, "gateway-endpoint:"+ep.Address)
 	}
 
 	def, hasDefault := defaultRouteOf(routes)
 	if !hasDefault {
+		switch {
+		case ix.svc.name == s3Svc.name:
+		case ix.svc.gateway:
+			return verdict.Unreachable, append(hops, "missing:route to "+ix.svc.label+" (no gateway endpoint route for "+ix.svc.label+" and no default route)")
+		default:
+			return verdict.Unreachable, append(hops, "missing:route to "+ix.svc.label+" (no default route, and a gateway endpoint does not serve "+ix.svc.label+")")
+		}
 		return verdict.Unreachable, append(hops, "missing:route to S3 (no gateway endpoint route for S3 and no default route)")
 	}
 	hops = append(hops, "route:"+def.Address)
@@ -240,7 +287,7 @@ func (ix *index) viaNAT(def graph.Resource, hops []string) (string, []string) {
 		return verdict.Unknown, append(hops, "unknown:route table "+ns.RouteTable+" is not in the plan")
 	}
 	hops = append(hops, "route-table:"+nrt.Address)
-	if r, ok := unmodeledRoute(ix.routesOf(nrt)); ok {
+	if r, ok := ix.unmodeledRoute(ix.routesOf(nrt)); ok {
 		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
 	}
 	nd, ok := defaultRouteOf(ix.routesOf(nrt))
@@ -284,14 +331,52 @@ func defaultRouteOf(routes []graph.Resource) (graph.Resource, bool) {
 // unmodeledRoute returns the first non-default route to a target the model does not understand
 // whose destination is not private address space. A default route to such a target is judged by
 // the default-route logic, which runs only when no gateway endpoint route for S3 wins.
-func unmodeledRoute(routes []graph.Resource) (graph.Resource, bool) {
+func (ix *index) unmodeledRoute(routes []graph.Resource) (graph.Resource, bool) {
 	for _, r := range routes {
 		unmodeled := r.TargetKind == graph.TargetOther || r.TargetKind == graph.TargetTransitGateway
-		if unmodeled && r.Destination != defaultRoute && !privateDestination(r.Destination) {
+		if unmodeled && r.Destination != defaultRoute && !ix.privateRoute(r.Destination) {
 			return r, true
 		}
 	}
 	return graph.Resource{}, false
+}
+
+// privateRoute reports whether a route's destination is inside private address space. A destination
+// that names a prefix list is private only when the plan states the list's CIDRs and every one is
+// IPv4 private address space. A list the plan does not state, an AWS-managed list, or a list with
+// no CIDRs is not private: the route could carry S3 traffic.
+func (ix *index) privateRoute(dest string) bool {
+	if privateDestination(dest) {
+		return true
+	}
+	ps, ok := ix.prefixCIDRs(dest)
+	if !ok {
+		return false
+	}
+	for _, p := range ps {
+		if !p.Addr().Is4() || !privateDestination(p.String()) {
+			return false
+		}
+	}
+	return true
+}
+
+// prefixCIDRs returns the prefixes the plan states for a prefix list, found by id or address. ok is
+// false when the plan does not hold the list, states no CIDR for it, or states one that is not a CIDR.
+func (ix *index) prefixCIDRs(id string) ([]netip.Prefix, bool) {
+	pl, found := ix.prefixLists[id]
+	if !found || len(pl.CIDRs) == 0 {
+		return nil, false
+	}
+	out := make([]netip.Prefix, 0, len(pl.CIDRs))
+	for _, c := range pl.CIDRs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, p)
+	}
+	return out, true
 }
 
 // privateDestination reports whether a destination CIDR is inside private address space, which
@@ -357,31 +442,66 @@ func unmodeledACLs(g *graph.Graph) []string {
 	return out
 }
 
-// endpointPolicy reports whether the endpoint's policy is the default full access. A custom
-// policy is not evaluated in v1, so the path through it is unknown.
-func endpointPolicy(ep graph.Resource) (full bool, why string) {
+// endpointPolicy judges an endpoint's policy for the actions of the service the path proves, with the policy
+// engine. Yes means every action is allowed, No means a Deny covers every action, and Maybe means the
+// policy allows only some of them, denies only some, or has a Condition or Principal that the graph
+// cannot decide. An endpoint with no policy has the default full access.
+//
+// The endpoint's own id and VPC are known to the graph, so a Condition on aws:SourceVpce or
+// aws:SourceVpc is decided from them. The principal is any caller, so the principal's account is not known.
+func (ix *index) endpointPolicy(ep graph.Resource) (policy.Match, string) {
+	svc := ix.svc
 	if len(ep.Policy) == 0 {
-		return true, ""
+		return policy.Yes, ""
 	}
 	sts, err := policy.Parse(ep.Policy, ep.Address)
 	if err != nil {
-		return false, "gateway endpoint policy could not be read"
+		return policy.Maybe, "endpoint policy could not be read"
 	}
-	allowAll := false
-	for _, s := range sts {
-		switch {
-		case s.Effect == "Deny" || s.HasCondition || s.NotPrincipal:
-			return false, "gateway endpoint policy is not evaluated"
-		case s.Action("s3:GetObject") == policy.Yes && s.Action("s3:PutObject") == policy.Yes &&
-			s.Action("s3:DeleteObject") == policy.Yes && s.Action("s3:ListBucket") == policy.Yes &&
-			s.Resource("arn:aws:s3:::*") == policy.Yes && (s.AnyPrincipal || containsStar(s.AWS)):
-			allowAll = true
+	f := policy.Facts{SourceVpce: ep.ID, SourceVpc: ep.VPCID}
+	if p := strings.Split(ep.Service, "."); len(p) == 4 && p[0] == "com" && p[1] == "amazonaws" && !strings.Contains(p[2], "$") {
+		f.RequestedRegion = p[2]
+	}
+	all := svc.arn
+	allowed, denied, deniedSome := 0, 0, false
+	undecided := false
+	for _, act := range svc.actions {
+		allow, deny := false, false
+		for _, s := range sts {
+			pm := policy.Maybe
+			if (s.AnyPrincipal || containsStar(s.AWS)) && !s.NotPrincipal {
+				pm = policy.Yes
+			}
+			m := s.AppliesWith(f, s.Action(act), s.Resource(all), pm)
+			switch {
+			case s.Effect == "Deny" && m == policy.Yes:
+				deny = true
+			case s.Effect == "Deny" && m == policy.Maybe:
+				deniedSome = true
+			case s.Effect == "Allow" && m == policy.Yes:
+				allow = true
+			case s.Effect == "Allow" && m == policy.Maybe:
+				undecided = true
+			}
+		}
+		if deny {
+			denied++
+		}
+		if allow {
+			allowed++
 		}
 	}
-	if !allowAll {
-		return false, "gateway endpoint policy is not evaluated"
+	switch {
+	case denied == len(svc.actions):
+		return policy.No, "endpoint policy denies the " + svc.label + " actions"
+	case denied > 0 || deniedSome:
+		return policy.Maybe, "endpoint policy has a Deny that covers only some of the " + svc.label + " actions or that cannot be decided"
+	case allowed == len(svc.actions):
+		return policy.Yes, ""
+	case undecided:
+		return policy.Maybe, "endpoint policy has a Condition or Principal that cannot be decided offline"
 	}
-	return true, ""
+	return policy.Maybe, "endpoint policy does not allow every " + svc.label + " action the path needs"
 }
 
 func containsStar(l []string) bool {
@@ -532,7 +652,7 @@ func (ix *index) egressSubnet(sub graph.Resource) (string, []string) {
 			break
 		}
 	}
-	if r, ok := unmodeledRoute(routes); ok {
+	if r, ok := ix.unmodeledRoute(routes); ok {
 		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
 	}
 	def, ok := defaultRouteOf(routes)

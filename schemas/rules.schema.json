@@ -28,6 +28,9 @@
           },
           {
             "$ref": "#/$defs/allowPrincipalAction"
+          },
+          {
+            "$ref": "#/$defs/requirePath"
           }
         ]
       }
@@ -40,7 +43,7 @@
       "minLength": 1,
       "pattern": "^[^*]*\\*?$",
       "not": {
-        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}"
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|(AKIA|ASIA)[0-9A-Z]{16}"
       }
     },
     "id": {
@@ -76,8 +79,7 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "kind",
-        "bucket"
+        "kind"
       ],
       "properties": {
         "id": {
@@ -87,6 +89,52 @@
           "const": "no_public_path"
         },
         "bucket": {
+          "$ref": "#/$defs/pattern"
+        },
+        "resource": {
+          "$ref": "#/$defs/pattern"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "bucket"
+          ]
+        },
+        {
+          "required": [
+            "resource"
+          ]
+        }
+      ],
+      "description": "Names the resource with bucket (S3) or resource (a key, secret, or table name pattern)."
+    },
+    "requirePath": {
+      "description": "Every matching subnet must be proved to reach the service. Unreachable and unknown both fail.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "service",
+        "subnet"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "const": "require_path"
+        },
+        "service": {
+          "enum": [
+            "s3",
+            "kms",
+            "secretsmanager",
+            "dynamodb"
+          ]
+        },
+        "subnet": {
           "$ref": "#/$defs/pattern"
         }
       }
@@ -106,6 +154,9 @@
           "const": "ban_cross_account_principal"
         },
         "bucket": {
+          "$ref": "#/$defs/pattern"
+        },
+        "resource": {
           "$ref": "#/$defs/pattern"
         }
       }

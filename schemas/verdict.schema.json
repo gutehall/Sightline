@@ -83,7 +83,7 @@
       "type": "string",
       "pattern": "^((s3:(GetObject|PutObject|DeleteObject|ListBucket))|(kms:(Decrypt|Encrypt|GenerateDataKey))|(secretsmanager:GetSecretValue)|(dynamodb:(GetItem|PutItem|DeleteItem|Query|Scan))|([a-z0-9][a-z0-9_-]*))$",
       "not": {
-        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}"
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|(AKIA|ASIA)[0-9A-Z]{16}"
       }
     }
   }

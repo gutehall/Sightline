@@ -795,9 +795,24 @@ func TestSessionAndRCPAllowListAndConditions(t *testing.T) {
 	}
 	// A conditional Deny in the session policy cannot be decided offline.
 	f = find(t, evalWith(t, g, Options{SessionPolicy: doc(`{"Sid":"A","Effect":"Allow","Action":"kms:*","Resource":"*"},
-		{"Sid":"Cond","Effect":"Deny","Action":"kms:Decrypt","Resource":"*","Condition":{"StringNotEquals":{"aws:RequestedRegion":"eu-north-1"}}}`)}), roleARN, "kms:Decrypt")
+		{"Sid":"Cond","Effect":"Deny","Action":"kms:Decrypt","Resource":"*","Condition":{"StringEquals":{"aws:SourceVpce":"vpce-1"}}}`)}), roleARN, "kms:Decrypt")
 	if f.Result != verdict.Unknown || f.Evidence[0] != "session:Cond" {
 		t.Fatalf("%+v", f)
+	}
+	// A condition on a fact the graph holds is decided. The key is in eu-north-1.
+	session := func(effect, op, region string) Options {
+		return Options{SessionPolicy: doc(`{"Sid":"A","Effect":"Allow","Action":"kms:*","Resource":"*"},
+		{"Sid":"Cond","Effect":"` + effect + `","Action":"kms:Decrypt","Resource":"*","Condition":{"` + op + `":{"aws:RequestedRegion":"` + region + `"}}}`)}
+	}
+	if f := find(t, evalWith(t, g, session("Deny", "StringNotEquals", "eu-north-1")), roleARN, "kms:Decrypt"); f.Result != verdict.Allow {
+		t.Fatalf("a Deny whose condition is false does not apply: %+v", f)
+	}
+	if f := find(t, evalWith(t, g, session("Deny", "StringNotEquals", "us-east-1")), roleARN, "kms:Decrypt"); f.Result != verdict.Deny || f.Evidence[0] != "session:Cond" {
+		t.Fatalf("a Deny whose condition is true wins: %+v", f)
+	}
+	// An operator outside the closed set stays undecided.
+	if f := find(t, evalWith(t, g, session("Deny", "StringLike", "eu-*")), roleARN, "kms:Decrypt"); f.Result != verdict.Unknown {
+		t.Fatalf("StringLike: %+v", f)
 	}
 	// A session policy file that cannot be read is an error, not a pass.
 	if _, err := Evaluate(g, Options{SessionPolicy: json.RawMessage(`{"Statement":[{"Effect":"Bad","Action":"*"}]}`)}); err == nil || !strings.Contains(err.Error(), "session policy") {

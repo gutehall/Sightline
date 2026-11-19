@@ -29,6 +29,7 @@ const (
 	TypeSecret        = "secret"
 	TypeDynamoDBTable = "dynamodb_table"
 	TypeNetworkACL    = "network_acl"
+	TypePrefixList    = "prefix_list"
 
 	TypeTransitGateway           = "transit_gateway"
 	TypeTransitGatewayAttachment = "transit_gateway_attachment"
@@ -123,6 +124,9 @@ type Resource struct {
 	Destination string `json:"destination,omitempty"`
 	TargetKind  string `json:"target_kind,omitempty"`
 	Target      string `json:"target,omitempty"`
+
+	// Prefix list: the CIDRs the plan states for it.
+	CIDRs []string `json:"cidrs,omitempty"`
 
 	Service     string   `json:"service,omitempty"`
 	RouteTables []string `json:"route_tables,omitempty"`

@@ -482,7 +482,7 @@ func TestThePassingV2FixturePrintsAnAllowAndAReachablePath(t *testing.T) {
 	// The path crosses a fully stated network ACL, and the evidence names it.
 	var path verdict.Finding
 	for _, f := range v.Findings {
-		if f.Kind == "path" {
+		if f.Kind == "path" && f.Action == "reach-s3" {
 			path = f
 		}
 	}
@@ -614,6 +614,10 @@ func TestTheV1PassingFixtureStillPrintsTheSameFindings(t *testing.T) {
 	_, v, _, _ := review(t, fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"))
 	got := map[string]string{}
 	for _, f := range v.Findings {
+		// The paths to KMS, Secrets Manager, and DynamoDB are new findings (decision 0007); the rest must not move.
+		if f.Kind == "path" && f.Action != "reach-s3" {
+			continue
+		}
 		got[f.ID] = f.Result
 	}
 	want := map[string]string{
@@ -718,6 +722,22 @@ func (f *liveFake) VPCEndpoint(_ context.Context, id string) (live.EndpointInfo,
 	return live.EndpointInfo{ID: id, VPCID: "vpc-0123456789abcdef0", Type: "Gateway", Service: "com.amazonaws.eu-north-1.s3"}, nil
 }
 
+func (f *liveFake) NetworkACLFor(context.Context, string) (live.ACLInfo, error) {
+	return live.ACLInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) PrefixList(context.Context, string) (live.PrefixListInfo, error) {
+	return live.PrefixListInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) SecurityGroup(context.Context, string) (live.SecurityGroupInfo, error) {
+	return live.SecurityGroupInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) KeyPolicy(context.Context, string) (graph.RawPolicy, error) {
+	return nil, live.ErrNotFound
+}
+
 // withLive installs a LiveAPI for one test.
 func withLive(t *testing.T, f func(ctx context.Context, region string) (live.API, error)) {
 	t.Helper()
@@ -740,7 +760,7 @@ func existingVPCPlan(t *testing.T) string {
 
 func pathResult(v verdict.Verdict) string {
 	for _, f := range v.Findings {
-		if f.Kind == "path" {
+		if f.Kind == "path" && f.Action == "reach-s3" {
 			return f.Result
 		}
 	}

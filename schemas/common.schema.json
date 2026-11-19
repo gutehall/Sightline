@@ -7,7 +7,7 @@
       "description": "A string that must not contain a private-key header or an access-key id (see docs/review-boundary.md).",
       "type": "string",
       "not": {
-        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}"
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|(AKIA|ASIA)[0-9A-Z]{16}"
       }
     },
     "safeStringList": {

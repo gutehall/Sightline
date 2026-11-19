@@ -458,3 +458,47 @@ func TestV2ExistingV1GoldensAreUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestAPrefixListCarriesTheCIDRsThePlanStates(t *testing.T) {
+	in := `{"format_version":"1.2","resource_changes":[
+	  {"address":"aws_ec2_managed_prefix_list.inline","type":"aws_ec2_managed_prefix_list","change":{"actions":["create"],"after":{"id":"pl-0a","name":"inline","entry":[{"cidr":"10.1.0.0/16","description":"a"},{"cidr":"10.2.0.0/16","description":"b"}]}}},
+	  {"address":"aws_ec2_managed_prefix_list.separate","type":"aws_ec2_managed_prefix_list","change":{"actions":["create"],"after":{"id":"pl-0b","name":"separate","entry":[]}}},
+	  {"address":"aws_ec2_managed_prefix_list_entry.one","type":"aws_ec2_managed_prefix_list_entry","change":{"actions":["create"],"after":{"prefix_list_id":"pl-0b","cidr":"192.168.5.0/24"}}},
+	  {"address":"aws_ec2_managed_prefix_list.unstated","type":"aws_ec2_managed_prefix_list","change":{"actions":["create"],"after":{"name":"unstated"}}}]}`
+	g, _, err := ParseTerraformPlan([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, r := range byType(g, graph.TypePrefixList) {
+		got[r.Address] = r.CIDRs
+	}
+	want := map[string][]string{
+		"aws_ec2_managed_prefix_list.inline":   {"10.1.0.0/16", "10.2.0.0/16"},
+		"aws_ec2_managed_prefix_list.separate": {"192.168.5.0/24"},
+		"aws_ec2_managed_prefix_list.unstated": nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if len(g.Skipped) != 0 {
+		t.Fatalf("skipped = %+v", g.Skipped)
+	}
+}
+
+func TestACloudFormationPrefixListCarriesItsEntries(t *testing.T) {
+	tpl := `{"Resources":{"Corp":{"Type":"AWS::EC2::PrefixList","Properties":{"PrefixListName":"corp","AddressFamily":"IPv4","MaxEntries":5,"Entries":[{"Cidr":"10.9.0.0/16"},{"Cidr":"10.8.0.0/16"}]}},
+	  "Rule":{"Type":"AWS::EC2::SecurityGroupIngress","Properties":{"GroupId":"sg-1","IpProtocol":"tcp","FromPort":443,"ToPort":443,"SourcePrefixListId":{"Ref":"Corp"}}}}}`
+	g, _, err := ParseCloudFormationTemplate([]byte(tpl), CFNOptions{}, "cloudformation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pls := byType(g, graph.TypePrefixList)
+	if len(pls) != 1 || pls[0].ID != "Corp" || !reflect.DeepEqual(pls[0].CIDRs, []string{"10.8.0.0/16", "10.9.0.0/16"}) {
+		t.Fatalf("prefix lists = %+v", pls)
+	}
+	rules := byType(g, graph.TypeSecurityGroupRule)
+	if len(rules) != 1 || !reflect.DeepEqual(rules[0].Rule.PrefixLists, []string{"Corp"}) {
+		t.Fatalf("rule = %+v", rules)
+	}
+}

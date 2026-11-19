@@ -12,6 +12,7 @@ const verdict = ajv.compile(load("verdict"));
 const rules = ajv.compile(load("rules"));
 
 const FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP";
+const FAKE_TEMP_KEY = "ASIA" + "ABCDEFGHIJKLMNOP";
 const PEM = "-----BEGIN RSA PRIVATE KEY-----";
 
 const bucket = () => ({ address: "aws_s3_bucket.a", type: "s3_bucket", name: "a" });
@@ -90,6 +91,13 @@ test("rule patterns: one trailing wildcard only", () => {
   assert.equal(r("*a"), false); assert.equal(r("a*b"), false); assert.equal(r("a**"), false);
 });
 
+test("require_path takes a service and a subnet pattern and nothing else", () => {
+  assert.ok(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "kms", subnet: "aws_subnet.private*" }] }), JSON.stringify(rules.errors));
+  assert.equal(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "rds", subnet: "a" }] }), false);
+  assert.equal(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "kms" }] }), false);
+  assert.equal(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "kms", subnet: "a", bucket: "b" }] }), false);
+});
+
 test("unknown rule kind fails", () => {
   assert.equal(rules({ version: 1, rules: [{ id: "x", kind: "shell", command: "ls" }] }), false);
 });
@@ -98,6 +106,9 @@ test("private key header or AKIA string fails in every schema", () => {
   const g = okGraph(); g.resources[0].name = `x ${PEM} y`; assert.equal(graph(g), false);
   const g2 = okGraph(); g2.resources[0].name = FAKE_KEY; assert.equal(graph(g2), false);
   const g3 = okGraph(); g3.resources[1].policy.Statement[0].Sid = FAKE_KEY; assert.equal(graph(g3), false);
+  const g4 = okGraph(); g4.resources[0].name = FAKE_TEMP_KEY; assert.equal(graph(g4), false);
+  const v3 = okVerdict(); v3.findings[0].subject = FAKE_TEMP_KEY; assert.equal(verdict(v3), false);
+  assert.equal(rules({ version: 1, rules: [{ id: "x", kind: "no_public_path", bucket: FAKE_TEMP_KEY }] }), false);
   const v = okVerdict(); v.findings[0].evidence = [PEM]; assert.equal(verdict(v), false);
   const v2 = okVerdict(); v2.findings[0].subject = FAKE_KEY; assert.equal(verdict(v2), false);
   assert.equal(rules({ version: 1, rules: [{ id: FAKE_KEY, kind: "no_public_path", bucket: "a" }] }), false);
@@ -118,6 +129,14 @@ const acl = () => ({
   ],
 });
 const v2Graph = () => ({ ...okGraph(), resources: [kmsKey(), secret(), table(), acl()] });
+
+test("a prefix list node validates and takes only its own fields", () => {
+  const g = okGraph();
+  g.resources.push({ address: "aws_ec2_managed_prefix_list.corp", type: "prefix_list", id: "pl-0a", name: "corp", cidrs: ["10.1.0.0/16"] });
+  assert.ok(graph(g), JSON.stringify(graph.errors));
+  g.resources[g.resources.length - 1].subnets = ["s"];
+  assert.equal(graph(g), false);
+});
 
 test("v2 graph nodes validate: KMS keys, secrets, tables, network ACLs", () => {
   assert.ok(graph(v2Graph()), JSON.stringify(graph.errors));

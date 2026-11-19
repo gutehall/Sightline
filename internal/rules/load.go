@@ -25,6 +25,7 @@ const (
 	KindNoPublicPath     = "no_public_path"
 	KindBanCrossAccount  = "ban_cross_account_principal"
 	KindAllowPrincipalOn = "allow_principal_action"
+	KindRequirePath      = "require_path"
 )
 
 // Rule is one architect rule. Which fields are set depends on Kind.
@@ -37,6 +38,8 @@ type Rule struct {
 	Resource  string   // pattern; allow_principal_action on a key, secret, or table
 	Principal string   // pattern; allow_principal_action
 	Action    string   // allow_principal_action
+	Service   string   // require_path: s3, kms, secretsmanager, or dynamodb
+	Subnet    string   // pattern; require_path
 }
 
 const schemaBase = "https://sightline.dev/schemas/"
@@ -105,6 +108,8 @@ func Parse(data []byte) ([]Rule, error) {
 			Resource  string   `json:"resource"`
 			Principal string   `json:"principal"`
 			Action    string   `json:"action"`
+			Service   string   `json:"service"`
+			Subnet    string   `json:"subnet"`
 		} `json:"rules"`
 	}
 	if err := json.Unmarshal(js, &typed); err != nil {
@@ -117,7 +122,7 @@ func Parse(data []byte) ([]Rule, error) {
 			return nil, fmt.Errorf("%w: /rules/%d/id: duplicate rule id", ErrInvalid, i)
 		}
 		seen[r.ID] = true
-		out = append(out, Rule{ID: r.ID, Kind: r.Kind, Regions: r.Regions, Bucket: r.Bucket, Resource: r.Resource, Principal: r.Principal, Action: r.Action})
+		out = append(out, Rule{ID: r.ID, Kind: r.Kind, Regions: r.Regions, Bucket: r.Bucket, Resource: r.Resource, Principal: r.Principal, Action: r.Action, Service: r.Service, Subnet: r.Subnet})
 	}
 	return out, nil
 }

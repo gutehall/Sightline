@@ -51,6 +51,8 @@ func Apply(rs []Rule, g *graph.Graph, findings []verdict.Finding) []verdict.Find
 			out = append(out, ev.banCrossAccount(r)...)
 		case KindAllowPrincipalOn:
 			out = append(out, ev.principalAction(r)...)
+		case KindRequirePath:
+			out = append(out, ev.requirePath(r)...)
 		}
 	}
 	verdict.Sort(out)
@@ -173,23 +175,40 @@ func (e *evaluator) regions(r Rule) []verdict.Finding {
 	return []verdict.Finding{ruleFinding(r, "plan", KindAllowedRegions, resource, verdict.Allow, "all regions in the plan are allowed")}
 }
 
-// ---- no_public_path: one finding per matching bucket ----
+// ---- no_public_path: one finding per matching resource ----
 
-// noPublicPath: a bucket has a public path when a subnet has a route to an internet gateway and
-// some principal is allowed to use the bucket. Such a bucket denies. If no subnet has such a route,
-// or every principal is proved denied, there is no public path. A principal the review could not
-// decide makes the result unknown.
+// noPublicPath: a resource has a public path when a subnet has a route to an internet gateway and
+// some principal is allowed to use the resource. Such a resource denies. If no subnet has such a
+// route, or every principal is proved denied, there is no public path. A principal the review could
+// not decide makes the result unknown.
+//
+// The rule names a bucket with `bucket`, and a key, secret, or table with `resource`. A key matches
+// by its alias or its id.
 func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
 	internet := path.InternetFacing(e.g)
+	type subject struct{ ref, what string }
+	var subjects []subject
+	if r.Bucket != "" {
+		for _, b := range e.matching(r.Bucket) {
+			subjects = append(subjects, subject{b.arn, "bucket"})
+		}
+	}
+	if r.Resource != "" {
+		for _, t := range identity.Targets(e.g) {
+			if t.Kind != identity.KindBucket && matchesAny(r.Resource, t.Names) {
+				subjects = append(subjects, subject{t.Ref, t.Kind})
+			}
+		}
+	}
 	var out []verdict.Finding
-	for _, b := range e.matching(r.Bucket) {
+	for _, b := range subjects {
 		if len(internet) == 0 {
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Allow, "no subnet has a route to an internet gateway"))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Allow, "no subnet has a route to an internet gateway"))
 			continue
 		}
 		var allows, unknowns []string
 		for _, f := range e.findings {
-			if f.Kind != verdict.KindIdentity || f.Resource != b.arn {
+			if f.Kind != verdict.KindIdentity || f.Resource != b.ref {
 				continue
 			}
 			switch f.Result {
@@ -205,17 +224,17 @@ func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
 		}
 		switch {
 		case len(allows) > 0:
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Deny, append(routes, allows...)...))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Deny, append(routes, allows...)...))
 		case len(unknowns) > 0:
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Unknown, append(routes, unknowns...)...))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Unknown, append(routes, unknowns...)...))
 		default:
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Allow, append(routes, "no principal is allowed to use the bucket")...))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Allow, append(routes, "no principal is allowed to use the "+b.what)...))
 		}
 	}
 	return out
 }
 
-// ---- ban_cross_account_principal: one finding per matching bucket ----
+// ---- ban_cross_account_principal: one finding per matching resource ----
 
 func (e *evaluator) planAccounts() map[string]bool {
 	accts := map[string]bool{}
@@ -223,11 +242,12 @@ func (e *evaluator) planAccounts() map[string]bool {
 		if r.Change == "delete" {
 			continue
 		}
-		if r.Type == graph.TypeIAMRole || r.Type == graph.TypeS3Bucket {
+		switch r.Type {
+		case graph.TypeIAMRole, graph.TypeS3Bucket, graph.TypeKMSKey, graph.TypeSecret, graph.TypeDynamoDBTable:
 			if r.AccountID != "" {
 				accts[r.AccountID] = true
 			}
-			if a := policy.AccountOf(r.ARN); a != "" {
+			if a := policy.AccountOf(r.ARN); a != "" && r.Type == graph.TypeIAMRole {
 				accts[a] = true
 			}
 		}
@@ -245,28 +265,20 @@ func accountOfPrincipal(p string) string {
 	return policy.AccountOf(p)
 }
 
-// banCrossAccount: a bucket policy Allow that names a principal outside the plan's accounts, or
-// anyone ("*"), denies. An outsider only under a Condition, a placeholder, or NotPrincipal is
-// unknown. If the plan's own account cannot be told (no role or bucket carries one), an AWS
-// principal cannot be called inside or outside, so the result is unknown.
+// banCrossAccount: a policy Allow that names a principal outside the plan's accounts, or anyone
+// ("*"), denies. An outsider only under a Condition the review cannot decide, a placeholder, or
+// NotPrincipal is unknown. If the plan's own account cannot be told (no role, bucket, key, secret,
+// or table carries one), an AWS principal cannot be called inside or outside, so the result is unknown.
+//
+// The rule judges bucket policies by `bucket` (every bucket when neither field is given, as before)
+// and the policies of keys, secrets, and tables by `resource`. A key matches by its alias or its id.
 func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
-	pattern := r.Bucket
-	if pattern == "" {
-		pattern = "*"
-	}
 	accts := e.planAccounts()
 	var out []verdict.Finding
-	for _, b := range e.matching(pattern) {
+	judge := func(subject, ref, what string, policies [][]policy.Statement, unreadable []string) {
 		var denies, unknowns []string
-		for _, res := range e.g.Resources {
-			if res.Change == "delete" || res.Type != graph.TypeS3BucketPolicy || res.Bucket != b.name {
-				continue
-			}
-			sts, err := policy.Parse(res.Policy, res.Address)
-			if err != nil {
-				unknowns = append(unknowns, "unreadable-policy:"+res.Address)
-				continue
-			}
+		unknowns = append(unknowns, unreadable...)
+		for _, sts := range policies {
 			for _, s := range sts {
 				if s.Effect != "Allow" {
 					continue
@@ -278,21 +290,55 @@ func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
 		}
 		switch {
 		case len(denies) > 0:
-			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Deny, uniqSorted(denies)...))
+			out = append(out, ruleFinding(r, subject, KindBanCrossAccount, ref, verdict.Deny, uniqSorted(denies)...))
 		case len(unknowns) > 0:
-			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Unknown, uniqSorted(unknowns)...))
+			out = append(out, ruleFinding(r, subject, KindBanCrossAccount, ref, verdict.Unknown, uniqSorted(unknowns)...))
 		default:
-			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Allow, "no bucket policy allows a principal outside the plan's accounts"))
+			out = append(out, ruleFinding(r, subject, KindBanCrossAccount, ref, verdict.Allow, "no "+what+" allows a principal outside the plan's accounts"))
+		}
+	}
+
+	if r.Bucket != "" || r.Resource == "" {
+		pattern := r.Bucket
+		if pattern == "" {
+			pattern = "*"
+		}
+		for _, b := range e.matching(pattern) {
+			var policies [][]policy.Statement
+			var unreadable []string
+			for _, res := range e.g.Resources {
+				if res.Change == "delete" || res.Type != graph.TypeS3BucketPolicy || res.Bucket != b.name {
+					continue
+				}
+				sts, err := policy.Parse(res.Policy, res.Address)
+				if err != nil {
+					unreadable = append(unreadable, "unreadable-policy:"+res.Address)
+					continue
+				}
+				policies = append(policies, sts)
+			}
+			judge("bucket-policy", b.arn, "bucket policy", policies, unreadable)
+		}
+	}
+	if r.Resource != "" {
+		for _, t := range identity.Targets(e.g) {
+			if t.Kind == identity.KindBucket || !matchesAny(r.Resource, t.Names) {
+				continue
+			}
+			judge(t.Kind+"-policy", t.Ref, t.Kind+" policy", [][]policy.Statement{t.Statements}, nil)
 		}
 	}
 	return out
 }
 
+// outsiders lists the principals a statement lets in from outside the plan's accounts. A Condition
+// is decided only from the closed set of facts the graph holds: for a named principal, its account.
+// A Condition that is proved false means the statement does not let the principal in.
 func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies, unknowns []string) {
 	ref := s.Ref()
-	add := func(m policy.Match, what string) {
-		if m == policy.Yes && s.HasCondition {
-			m = policy.Maybe
+	add := func(m policy.Match, what, account string) {
+		if m == policy.Yes {
+			m = s.AppliesWith(policy.Facts{PrincipalAccount: account}, policy.Yes)
 		}
 		switch m {
 		case policy.Yes:
@@ -302,23 +348,24 @@ func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies
 		}
 	}
 	if s.NotPrincipal {
-		add(policy.Maybe, "NotPrincipal")
+		add(policy.Maybe, "NotPrincipal", "")
 	}
 	if s.AnyPrincipal {
-		add(policy.Yes, "*")
+		add(policy.Yes, "*", "")
 	}
 	for _, p := range s.AWS {
+		acct := accountOfPrincipal(p)
 		switch {
 		case p == "*":
-			add(policy.Yes, "*")
+			add(policy.Yes, "*", "")
 		case strings.Contains(p, "${"):
-			add(policy.Maybe, p)
-		case accountOfPrincipal(p) == "":
-			add(policy.Maybe, p) // an unrecognized principal form
+			add(policy.Maybe, p, "")
+		case acct == "":
+			add(policy.Maybe, p, "") // an unrecognized principal form
 		case len(accts) == 0:
-			add(policy.Maybe, p) // the plan's own account is not known
-		case !accts[accountOfPrincipal(p)]:
-			add(policy.Yes, p)
+			add(policy.Maybe, p, "") // the plan's own account is not known
+		case !accts[acct]:
+			add(policy.Yes, p, acct)
 		}
 	}
 	return denies, unknowns
@@ -417,5 +464,32 @@ func uniqSorted(in []string) []string {
 		out = append(out, s)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// ---- require_path: one finding per matching subnet ----
+
+// requirePath: every subnet that matches the pattern must be proved to reach the service. A path
+// finding that is unreachable denies; one that is unknown is unknown. A pattern that matches no
+// subnet cannot be proved, so it is unknown too, and fails.
+func (e *evaluator) requirePath(r Rule) []verdict.Finding {
+	action := "reach-" + r.Service
+	var out []verdict.Finding
+	for _, f := range e.findings {
+		if f.Kind != verdict.KindPath || f.Action != action || !matchPattern(r.Subnet, f.Subject) {
+			continue
+		}
+		result := verdict.Unknown
+		switch {
+		case f.Proves(verdict.Reachable):
+			result = verdict.Allow
+		case f.Result == verdict.Unreachable:
+			result = verdict.Deny
+		}
+		out = append(out, ruleFinding(r, f.Subject, KindRequirePath, f.ID, result, "finding:"+f.ID))
+	}
+	if len(out) == 0 {
+		return []verdict.Finding{ruleFinding(r, r.Subnet, KindRequirePath, "path:"+r.Subnet+":"+action, verdict.Unknown, "no-subnet-matches:"+r.Subnet)}
+	}
 	return out
 }

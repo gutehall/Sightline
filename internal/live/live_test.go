@@ -24,6 +24,10 @@ type fake struct {
 	igws     map[string]IGWInfo
 	nats     map[string]NATInfo
 	eps      map[string]EndpointInfo
+	acls     map[string]ACLInfo // by subnet id
+	lists    map[string]PrefixListInfo
+	sgs      map[string]SecurityGroupInfo
+	keys     map[string]string
 	err      error // returned by every call when set
 }
 
@@ -96,6 +100,50 @@ func (f *fake) VPCEndpoint(_ context.Context, id string) (EndpointInfo, error) {
 		return EndpointInfo{}, ErrNotFound
 	}
 	return e, nil
+}
+
+func (f *fake) NetworkACLFor(_ context.Context, subnetID string) (ACLInfo, error) {
+	if err := f.rec("NetworkACLFor %s", subnetID); err != nil {
+		return ACLInfo{}, err
+	}
+	a, ok := f.acls[subnetID]
+	if !ok {
+		return ACLInfo{}, ErrNotFound
+	}
+	return a, nil
+}
+
+func (f *fake) PrefixList(_ context.Context, id string) (PrefixListInfo, error) {
+	if err := f.rec("PrefixList %s", id); err != nil {
+		return PrefixListInfo{}, err
+	}
+	l, ok := f.lists[id]
+	if !ok {
+		return PrefixListInfo{}, ErrNotFound
+	}
+	return l, nil
+}
+
+func (f *fake) SecurityGroup(_ context.Context, id string) (SecurityGroupInfo, error) {
+	if err := f.rec("SecurityGroup %s", id); err != nil {
+		return SecurityGroupInfo{}, err
+	}
+	g, ok := f.sgs[id]
+	if !ok {
+		return SecurityGroupInfo{}, ErrNotFound
+	}
+	return g, nil
+}
+
+func (f *fake) KeyPolicy(_ context.Context, id string) (graph.RawPolicy, error) {
+	if err := f.rec("KeyPolicy %s", id); err != nil {
+		return nil, err
+	}
+	p, ok := f.keys[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return graph.RawPolicy(p), nil
 }
 
 const (
@@ -312,7 +360,7 @@ func TestAnExistingSubnetAsksForItsOwnAssociation(t *testing.T) {
 	g := routeWorld("no-op", subApp)
 	api := &fake{tables: map[string]RouteTable{subApp + "/" + vpc: {ID: rtbMain, VPCID: vpc}}}
 	Enrich(context.Background(), g, api)
-	if !reflect.DeepEqual(api.calls, []string{"RouteTableFor " + subApp + " " + vpc}) {
+	if !reflect.DeepEqual(api.calls, []string{"RouteTableFor " + subApp + " " + vpc, "NetworkACLFor " + subApp}) {
 		t.Fatalf("calls = %v", api.calls)
 	}
 }
@@ -434,7 +482,7 @@ func TestTheLiveReadAddsAndNeverChangesWhatThePlanStates(t *testing.T) {
 // ---- read-only ----
 
 func TestTheAPIHasOnlyReadMethods(t *testing.T) {
-	want := []string{"InternetGateway", "ManagedPolicy", "NATGateway", "RouteTableFor", "Subnet", "VPCEndpoint"}
+	want := []string{"InternetGateway", "KeyPolicy", "ManagedPolicy", "NATGateway", "NetworkACLFor", "PrefixList", "RouteTableFor", "SecurityGroup", "Subnet", "VPCEndpoint"}
 	typ := reflect.TypeOf((*API)(nil)).Elem()
 	var got []string
 	for i := 0; i < typ.NumMethod(); i++ {
@@ -462,4 +510,132 @@ func TestSummaryNamesOnlyGapsAndReasons(t *testing.T) {
 	if got := rep.Summary(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v", got)
 	}
+}
+
+// ---- network ACLs, prefix lists, security groups, and key policies ----
+
+const (
+	aclID   = "acl-0123456789abcdef0"
+	plID    = "pl-0123456789abcdef0"
+	sgID    = "sg-0123456789abcdef0"
+	keyUUID = "1234abcd-12ab-34cd-56ef-1234567890ab"
+)
+
+func allowEntries() []graph.ACLEntry {
+	one, port443, lo, hi := 100, 443, 1024, 65535
+	return []graph.ACLEntry{
+		{RuleNumber: &one, Direction: "egress", Action: "allow", Protocol: "tcp", CIDRBlock: "0.0.0.0/0", FromPort: &port443, ToPort: &port443},
+		{RuleNumber: &one, Direction: "ingress", Action: "allow", Protocol: "tcp", CIDRBlock: "0.0.0.0/0", FromPort: &lo, ToPort: &hi},
+	}
+}
+
+func TestANetworkACLIsReadForAnExistingSubnetAndTheEngineJudgesIt(t *testing.T) {
+	g := routeWorld("no-op", subApp)
+	set := func(entries []graph.ACLEntry) *fake {
+		return &fake{
+			tables: map[string]RouteTable{subApp + "/" + vpc: {ID: rtbMain, VPCID: vpc, Routes: []Route{{Destination: "pl-6ea54007", TargetKind: graph.TargetGatewayEndpoint, Target: vpce}}}},
+			eps:    map[string]EndpointInfo{vpce: {ID: vpce, VPCID: vpc, Type: "Gateway", Service: "com.amazonaws.eu-north-1.s3", RouteTables: []string{rtbMain}}},
+			acls:   map[string]ACLInfo{subApp: {ID: aclID, VPCID: vpc, Subnets: []string{subApp}, Entries: entries}},
+		}
+	}
+	rep := Enrich(context.Background(), g, set(allowEntries()))
+	if f := reach(t, g); f.Result != verdict.Reachable || !hasEvidence(f, "network-acl:live:"+aclID+" (egress rule 100 allow)") {
+		t.Fatalf("%+v\n%+v", f, rep)
+	}
+	// An ACL read from the account that drops the reply blocks the path.
+	g = routeWorld("no-op", subApp)
+	Enrich(context.Background(), g, set(allowEntries()[:1]))
+	if f := reach(t, g); f.Result != verdict.Unreachable || !hasEvidence(f, "blocked:network ACL live:"+aclID) {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestAPrefixListASecurityGroupAndAKeyPolicyAreReadFromWellFormedIdsOnly(t *testing.T) {
+	g := &graph.Graph{Version: 1, Resources: []graph.Resource{
+		{Address: "aws_vpc_endpoint.kms", Type: graph.TypeVPCInterfaceEndpoint, ID: "vpce-0123456789abcdef1", SecurityGroups: []string{sgID, "sg-not-an-id"}},
+		{Address: "aws_security_group.mine", Type: graph.TypeSecurityGroup, ID: "sg-0aaaaaaaaaaaaaaa1", Rules: []graph.SGRule{{Direction: "ingress", Protocol: "tcp", PrefixLists: []string{plID, "pl-${x}"}}}},
+		{Address: "aws_route.r", Type: graph.TypeRoute, RouteTable: "rt", Destination: "pl-0bbbbbbbbbbbbbbb1", TargetKind: graph.TargetTransitGateway, Target: "tgw-1"},
+		{Address: "aws_route.s3", Type: graph.TypeRoute, RouteTable: "rt", Destination: "pl-6ea54007", TargetKind: graph.TargetGatewayEndpoint, Target: vpce},
+		{Address: "aws_kms_key.ok", Type: graph.TypeKMSKey, ID: keyUUID},
+		{Address: "aws_kms_key.stated", Type: graph.TypeKMSKey, ID: "5678abcd-12ab-34cd-56ef-1234567890ab", Policy: json.RawMessage(`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:*","Resource":"*"}]}`)},
+		{Address: "aws_kms_key.new", Type: graph.TypeKMSKey, Change: "create"},
+		{Address: "aws_kms_key.odd", Type: graph.TypeKMSKey, ID: "../../etc"},
+	}}
+	api := &fake{
+		sgs:   map[string]SecurityGroupInfo{sgID: {ID: sgID, VPCID: vpc, Rules: []graph.SGRule{{Direction: "ingress", Protocol: "tcp", CIDRBlocks: []string{"10.0.0.0/16"}}}}},
+		lists: map[string]PrefixListInfo{plID: {ID: plID, CIDRs: []string{"10.1.0.0/16"}}, "pl-0bbbbbbbbbbbbbbb1": {ID: "pl-0bbbbbbbbbbbbbbb1", CIDRs: []string{"10.2.0.0/16"}}},
+		keys:  map[string]string{keyUUID: `{"Version":"2012-10-17","Statement":[{"Sid":"Root","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111111111111:root"},"Action":"kms:*","Resource":"*"}]}`},
+	}
+	rep := Enrich(context.Background(), g, api)
+	want := []string{"VPCEndpoint " + vpce, "SecurityGroup " + sgID, "PrefixList " + plID, "PrefixList pl-0bbbbbbbbbbbbbbb1", "KeyPolicy " + keyUUID}
+	if !reflect.DeepEqual(api.calls, want) {
+		t.Fatalf("calls = %v, want %v", api.calls, want)
+	}
+	byAddr := map[string]graph.Resource{}
+	for _, r := range g.Resources {
+		byAddr[r.Address] = r
+	}
+	if sg := byAddr["live:"+sgID]; sg.Type != graph.TypeSecurityGroup || len(sg.Rules) != 1 {
+		t.Fatalf("security group = %+v", sg)
+	}
+	if pl := byAddr["live:"+plID]; pl.Type != graph.TypePrefixList || !reflect.DeepEqual(pl.CIDRs, []string{"10.1.0.0/16"}) {
+		t.Fatalf("prefix list = %+v", pl)
+	}
+	if !strings.Contains(string(byAddr["aws_kms_key.ok"].Policy), "Root") {
+		t.Fatalf("key policy = %s", byAddr["aws_kms_key.ok"].Policy)
+	}
+	// A policy the plan states is never replaced, and a key with no id is not asked for.
+	if !strings.Contains(string(byAddr["aws_kms_key.stated"].Policy), `"Principal":"*"`) || len(byAddr["aws_kms_key.new"].Policy) != 0 || len(byAddr["aws_kms_key.odd"].Policy) != 0 {
+		t.Fatalf("policies changed: %+v", byAddr)
+	}
+	// Malformed ids are named as gaps and never sent.
+	gaps := map[string]string{}
+	for _, gp := range rep.Gaps {
+		gaps[gp.What] = gp.Reason
+	}
+	for _, w := range []string{"security group sg-not-an-id", "prefix list pl-${x}"} {
+		if !strings.Contains(gaps[w], "not a ") {
+			t.Errorf("no gap for %q: %+v", w, rep.Gaps)
+		}
+	}
+}
+
+func TestADeniedCallForTheNewReadsLeavesTheHopUnknownAndNamesTheGap(t *testing.T) {
+	for name, err := range map[string]error{"access denied": ErrDenied, "no credentials": ErrNoCredentials} {
+		g := &graph.Graph{Version: 1, Resources: []graph.Resource{
+			{Address: "aws_subnet.app", Type: graph.TypeSubnet, ID: subApp, VPCID: vpc, Change: "no-op", RouteTable: "rt"},
+			{Address: "aws_kms_key.k", Type: graph.TypeKMSKey, ID: keyUUID},
+			{Address: "aws_vpc_endpoint.i", Type: graph.TypeVPCInterfaceEndpoint, ID: "vpce-0123456789abcdef1", SecurityGroups: []string{sgID}},
+		}}
+		rep := Enrich(context.Background(), g, &fake{err: err})
+		var named []string
+		for _, gp := range rep.Gaps {
+			named = append(named, gp.What)
+			if gp.Reason != Reason(err) {
+				t.Errorf("%s: gap %+v", name, gp)
+			}
+		}
+		for _, w := range []string{"network ACL of subnet aws_subnet.app", "security group " + sgID, "key policy of aws_kms_key.k"} {
+			if !containsString(named, w) {
+				t.Errorf("%s: no gap for %q in %v", name, w, named)
+			}
+		}
+		for _, r := range g.Resources {
+			if r.Address == "aws_kms_key.k" && len(r.Policy) != 0 {
+				t.Errorf("%s: a denied call filled a policy", name)
+			}
+			if strings.HasPrefix(r.Address, "live:") {
+				t.Errorf("%s: a denied call added %s", name, r.Address)
+			}
+		}
+	}
+}
+
+func containsString(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

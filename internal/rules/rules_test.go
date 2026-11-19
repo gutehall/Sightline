@@ -555,3 +555,164 @@ func TestAnS3RuleMayNameTheBucketWithResource(t *testing.T) {
 		t.Fatalf("%+v", fs)
 	}
 }
+
+func dataGraph(policy string) *graph.Graph {
+	doc := func() json.RawMessage {
+		if policy == "" {
+			return nil
+		}
+		return json.RawMessage(`{"Statement":[` + policy + `]}`)
+	}
+	return &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "aws_s3_bucket.b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"},
+		{Address: "aws_iam_role.r", Type: graph.TypeIAMRole, Name: "r", ARN: "arn:aws:iam::1:role/r"},
+		{Address: "aws_kms_key.k", Type: graph.TypeKMSKey, ID: "k-1", Name: "alias/app", ARN: "arn:aws:kms:eu-north-1:1:key/k-1", Policy: doc()},
+		{Address: "aws_secretsmanager_secret.s", Type: graph.TypeSecret, Name: "app/db", ARN: "arn:aws:secretsmanager:eu-north-1:1:secret:app/db-AbCdEf", Policy: doc()},
+		{Address: "aws_dynamodb_table.t", Type: graph.TypeDynamoDBTable, Name: "orders", ARN: "arn:aws:dynamodb:eu-north-1:1:table/orders", Policy: doc()},
+	}}
+}
+
+func TestBanCrossAccountJudgesTheKeySecretAndTablePoliciesWhenARuleNamesThem(t *testing.T) {
+	allow := func(principal, extra string) string {
+		return `{"Sid":"S","Effect":"Allow","Principal":` + principal + `,"Action":"*","Resource":"*"` + extra + `}`
+	}
+	other := `{"AWS":"arn:aws:iam::2:root"}`
+	for name, c := range map[string]struct {
+		stmt string
+		want string
+	}{
+		"no policy":                         {"", verdict.Allow},
+		"same account":                      {allow(`{"AWS":"arn:aws:iam::1:root"}`, ""), verdict.Allow},
+		"another account":                   {allow(other, ""), verdict.Deny},
+		"anyone":                            {allow(`"*"`, ""), verdict.Deny},
+		"deny statement":                    {`{"Effect":"Deny","Principal":"*","Action":"*","Resource":"*"}`, verdict.Allow},
+		"outsider under an unknown key":     {allow(other, `,"Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-1"}}`), verdict.Unknown},
+		"outsider under a false condition":  {allow(other, `,"Condition":{"StringEquals":{"aws:PrincipalAccount":"3"}}`), verdict.Allow},
+		"outsider under a true condition":   {allow(other, `,"Condition":{"StringEquals":{"aws:PrincipalAccount":"2"}}`), verdict.Deny},
+		"anyone under an account condition": {allow(`"*"`, `,"Condition":{"StringEquals":{"aws:PrincipalAccount":"1"}}`), verdict.Unknown},
+	} {
+		fs := Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount, Resource: "*"}}, dataGraph(c.stmt), nil)
+		got := map[string]string{}
+		for _, f := range fs {
+			got[f.Subject] = f.Result
+		}
+		if len(fs) != 3 || got["key-policy"] != c.want || got["secret-policy"] != c.want || got["table-policy"] != c.want {
+			t.Errorf("%s: %+v, want %s for a key, a secret, and a table", name, fs, c.want)
+		}
+	}
+	// A key matches by its alias, and the finding names the resource.
+	fs := Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount, Resource: "alias/app"}}, dataGraph(allow(other, "")), nil)
+	if len(fs) != 1 || fs[0].Resource != "arn:aws:kms:eu-north-1:1:key/k-1" || fs[0].Result != verdict.Deny {
+		t.Fatalf("%+v", fs)
+	}
+	// A rule that names no resource keeps today's findings: buckets only.
+	fs = Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount}}, dataGraph(allow(other, "")), nil)
+	if len(fs) != 1 || fs[0].Subject != "bucket-policy" {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+func TestARuleFileMayNameAResourceOnBanCrossAccountPrincipal(t *testing.T) {
+	rs, err := Parse([]byte(`{"version":1,"rules":[{"id":"no-outsiders","kind":"ban_cross_account_principal","resource":"alias/app-*"}]}`))
+	if err != nil || len(rs) != 1 || rs[0].Resource != "alias/app-*" {
+		t.Fatalf("%+v %v", rs, err)
+	}
+}
+
+// ---- require_path ----
+
+func pathFinding(subject, service, result string) verdict.Finding {
+	return verdict.Finding{ID: "path:" + subject + ":reach-" + service + ":" + service, Kind: verdict.KindPath, Subject: subject,
+		Action: "reach-" + service, Resource: service, Result: result, Evidence: []string{"subnet:" + subject}}
+}
+
+func TestRequirePathPassesOnlyWhenEveryMatchingSubnetIsProvedReachable(t *testing.T) {
+	findings := []verdict.Finding{
+		pathFinding("aws_subnet.a", "kms", verdict.Reachable),
+		pathFinding("aws_subnet.b", "kms", verdict.Unreachable),
+		pathFinding("aws_subnet.c", "kms", verdict.Unknown),
+		pathFinding("aws_subnet.d", "dynamodb", verdict.Reachable),
+		pathFinding("other.e", "kms", verdict.Unreachable),
+	}
+	rs := []Rule{{ID: "kms", Kind: KindRequirePath, Service: "kms", Subnet: "aws_subnet.*"}}
+	got := map[string]string{}
+	for _, f := range Apply(rs, &graph.Graph{}, findings) {
+		got[f.Subject] = f.Result
+		if f.Kind != verdict.KindRule || f.RuleID != "kms" || f.Action != KindRequirePath || !strings.HasPrefix(f.Resource, "path:") {
+			t.Errorf("%+v", f)
+		}
+	}
+	want := map[string]string{"aws_subnet.a": verdict.Allow, "aws_subnet.b": verdict.Deny, "aws_subnet.c": verdict.Unknown}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if failed := Failed(Apply(rs, &graph.Graph{}, findings)); len(failed) != 2 {
+		t.Fatalf("an unreachable or unknown path must fail: %+v", failed)
+	}
+	// A pattern that matches no subnet cannot be proved: it is unknown, and unknown fails.
+	fs := Apply([]Rule{{ID: "none", Kind: KindRequirePath, Service: "kms", Subnet: "nothing"}}, &graph.Graph{}, findings)
+	if len(fs) != 1 || fs[0].Result != verdict.Unknown || len(Failed(fs)) != 1 {
+		t.Fatalf("%+v", fs)
+	}
+	// An unknown path is never turned into a pass, whatever the service.
+	if fs := Apply([]Rule{{ID: "d", Kind: KindRequirePath, Service: "dynamodb", Subnet: "aws_subnet.d"}}, &graph.Graph{}, findings); len(fs) != 1 || fs[0].Result != verdict.Allow {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+func TestARuleFileMayRequireAPath(t *testing.T) {
+	rs, err := Parse([]byte(`{"version":1,"rules":[{"id":"p","kind":"require_path","service":"secretsmanager","subnet":"aws_subnet.private*"}]}`))
+	if err != nil || len(rs) != 1 || rs[0].Service != "secretsmanager" || rs[0].Subnet != "aws_subnet.private*" {
+		t.Fatalf("%+v %v", rs, err)
+	}
+	for name, doc := range map[string]string{
+		"no service":      `{"version":1,"rules":[{"id":"p","kind":"require_path","subnet":"a"}]}`,
+		"no subnet":       `{"version":1,"rules":[{"id":"p","kind":"require_path","service":"kms"}]}`,
+		"unknown service": `{"version":1,"rules":[{"id":"p","kind":"require_path","service":"rds","subnet":"a"}]}`,
+	} {
+		if _, err := Parse([]byte(doc)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestNoPublicPathCanNameAKeyASecretOrATable(t *testing.T) {
+	const key = "arn:aws:kms:eu-north-1:1:key/k-1"
+	internet := func(g *graph.Graph) *graph.Graph {
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "aws_subnet.pub", Type: graph.TypeSubnet, ID: "s-pub", RouteTable: "rt"},
+			graph.Resource{Address: "aws_route_table.pub", Type: graph.TypeRouteTable, ID: "rt"},
+			graph.Resource{Address: "aws_route.igw", Type: graph.TypeRoute, RouteTable: "rt", Destination: "0.0.0.0/0", TargetKind: graph.TargetInternetGateway, Target: "igw-1"})
+		return g
+	}
+	idf := func(result string) []verdict.Finding {
+		return []verdict.Finding{{ID: "identity:r:kms:Decrypt:k-1", Kind: verdict.KindIdentity, Subject: "r", Action: "kms:Decrypt", Resource: key, Result: result, Evidence: []string{"x"}}}
+	}
+	rs := []Rule{{ID: "np", Kind: KindNoPublicPath, Resource: "alias/app"}}
+	for name, c := range map[string]struct {
+		g    *graph.Graph
+		in   []verdict.Finding
+		want string
+	}{
+		"an internet route and an allowed principal": {internet(dataGraph("")), idf(verdict.Allow), verdict.Deny},
+		"an internet route and an undecided one":     {internet(dataGraph("")), idf(verdict.Unknown), verdict.Unknown},
+		"an internet route and no principal allowed": {internet(dataGraph("")), idf(verdict.Deny), verdict.Allow},
+		"no internet route":                          {dataGraph(""), idf(verdict.Allow), verdict.Allow},
+	} {
+		fs := Apply(rs, c.g, c.in)
+		if len(fs) != 1 || fs[0].Result != c.want || fs[0].Resource != key {
+			t.Errorf("%s: %+v, want %s", name, fs, c.want)
+		}
+	}
+	// The bucket form is unchanged.
+	fs := Apply([]Rule{{ID: "np", Kind: KindNoPublicPath, Bucket: "b"}}, dataGraph(""), nil)
+	if len(fs) != 1 || fs[0].Resource != "arn:aws:s3:::b" {
+		t.Fatalf("%+v", fs)
+	}
+	if _, err := Parse([]byte(`{"version":1,"rules":[{"id":"np","kind":"no_public_path"}]}`)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a rule that names nothing must be invalid: %v", err)
+	}
+	if rs, err := Parse([]byte(`{"version":1,"rules":[{"id":"np","kind":"no_public_path","resource":"alias/app"}]}`)); err != nil || rs[0].Resource != "alias/app" {
+		t.Fatalf("%+v %v", rs, err)
+	}
+}

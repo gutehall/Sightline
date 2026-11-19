@@ -14,7 +14,7 @@ A path through a subnet is proved by the ACL only when the plan states the whole
 
 What is checked for S3: outbound TCP 443 to S3's public addresses, and inbound TCP to the ephemeral ports 1024-65535 from them. A CIDR inside private address space cannot match S3's public addresses. A rule for any other public CIDR cannot be shown to cover them, so it leaves the path unknown. A rule that covers only part of the ephemeral range, and decides first, leaves the path unknown.
 
-ACLs are applied to the source subnet, and to the NAT gateway's subnet on a NAT path. A path through a Transit Gateway, an interface endpoint, or a firewall stays unknown when the plan has any ACL, because the ACL is not evaluated on those hops.
+ACLs are applied to the subnets a path crosses: the source subnet, the NAT gateway's subnet on a NAT path, the subnets of each Transit Gateway attachment on a Transit Gateway path, and the subnets of the interface endpoint on an interface endpoint path. An ACL on a subnet the path does not enter changes nothing. The subnets of one attachment or endpoint are judged as a group, because the plan does not say which one carries the path: the group allows or blocks only when every subnet does. An interface endpoint is judged against the private addresses of the two subnets, not S3's public addresses. A subnet the plan does not name leaves the path unknown. A firewall path stays unknown when the plan has any ACL.
 
 Unknown stays unknown: never reachable, never unreachable.
 
