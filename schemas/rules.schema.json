@@ -40,7 +40,7 @@
       "minLength": 1,
       "pattern": "^[^*]*\\*?$",
       "not": {
-        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}"
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----|(AKIA|ASIA)[0-9A-Z]{16}"
       }
     },
     "id": {

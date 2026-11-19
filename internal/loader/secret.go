@@ -10,9 +10,10 @@ import (
 	"github.com/gutehall/Sightline/internal/graph"
 )
 
-// secretPattern matches a private-key header or an access-key id. It matches the pattern
+// secretPattern matches a private-key header or an access-key id (AKIA for a long-lived key, ASIA for
+// a temporary one). It matches the pattern
 // the graph schema rejects (schemas/common.schema.json), so a loaded graph always validates.
-var secretPattern = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}`)
+var secretPattern = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(AKIA|ASIA)[0-9A-Z]{16}`)
 
 // Dropped records that a secret-shaped value was removed. It holds where, never the value.
 type Dropped struct {
@@ -55,6 +56,63 @@ func (r *Report) WriteSummary(w io.Writer, g *graph.Graph) {
 var errSecretRequired = errors.New("required field held a secret-shaped value")
 
 func hasSecret(s string) bool { return secretPattern.MatchString(s) }
+
+// dropSensitive removes every value that Terraform's after_sensitive marks from after. after_sensitive
+// mirrors after: true drops that value, an object or a list is walked in step with the value. The
+// report records the path and never the value.
+func dropSensitive(after any, sensitive any, address, path string, rep *Report) any {
+	switch sens := sensitive.(type) {
+	case bool:
+		if sens {
+			rep.Dropped = append(rep.Dropped, Dropped{Address: address, Path: path})
+			if m, ok := after.(map[string]any); ok {
+				for k := range m {
+					delete(m, k) // the whole object is sensitive
+				}
+			}
+			return nil
+		}
+	case map[string]any:
+		m, ok := after.(map[string]any)
+		if !ok {
+			return after
+		}
+		for k, sv := range sens {
+			child, present := m[k]
+			if !present {
+				continue
+			}
+			res := dropSensitive(child, sv, address, path+"."+safeKey(k), rep)
+			if b, isBool := sv.(bool); isBool && b {
+				delete(m, k)
+			} else {
+				m[k] = res
+			}
+		}
+		return m
+	case []any:
+		l, ok := after.([]any)
+		if !ok {
+			return after
+		}
+		var keep []any
+		for i, child := range l {
+			var sv any
+			if i < len(sens) {
+				sv = sens[i]
+			}
+			if b, isBool := sv.(bool); isBool && b {
+				rep.Dropped = append(rep.Dropped, Dropped{Address: address, Path: fmt.Sprintf("%s[%d]", path, i)})
+				continue
+			}
+			keep = append(keep, dropSensitive(child, sv, address, fmt.Sprintf("%s[%d]", path, i), rep))
+		}
+		// Elements are removed in place so the caller's list keeps its identity.
+		copy(l, keep)
+		return l[:len(keep)]
+	}
+	return after
+}
 
 // scrub removes secret-shaped values from v and records each removal. A map entry is removed
 // when its key or its string value is secret-shaped; a list element likewise. Containers are

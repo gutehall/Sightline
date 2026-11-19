@@ -249,3 +249,67 @@ func TestSummaryPrintsNamesAndCountsOnly(t *testing.T) {
 		t.Fatalf("summary = %q, want %q", buf.String(), want)
 	}
 }
+
+func TestSensitiveValuesAreDroppedBeforeTheGraphIsBuilt(t *testing.T) {
+	in := `{"format_version":"1.2","resource_changes":[{"address":"aws_security_group.s","type":"aws_security_group","change":{"actions":["create"],
+	"after":{"id":"sg-1","description":"hunter2-description","ingress":[{"protocol":"tcp","cidr_blocks":["10.0.0.0/8","203.0.113.9"]}],
+	  "tags":{"Owner":"hunter2-owner","Team":"platform"}},
+	"after_sensitive":{"description":true,"ingress":[{"cidr_blocks":[false,true]}],"tags":{"Owner":true}}}}]}`
+	g, rep, err := ParseTerraformPlan([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"after.description": true, "after.ingress[0].cidr_blocks[1]": true, "after.tags.Owner": true}
+	if len(rep.Dropped) != len(want) {
+		t.Fatalf("dropped = %+v", rep.Dropped)
+	}
+	for _, d := range rep.Dropped {
+		if d.Address != "aws_security_group.s" || !want[d.Path] {
+			t.Fatalf("unexpected drop %+v", d)
+		}
+	}
+	out, _ := json.Marshal(struct {
+		G *graph.Graph
+		R *Report
+	}{g, rep})
+	for _, v := range []string{"hunter2", "203.0.113.9"} {
+		if bytes.Contains(out, []byte(v)) {
+			t.Fatalf("a sensitive value %q is in the graph or the report: %s", v, out)
+		}
+	}
+	if got := g.Resources[0].Rules[0].CIDRBlocks; len(got) != 1 || got[0] != "10.0.0.0/8" {
+		t.Fatalf("cidr_blocks = %v", got)
+	}
+	if !bytes.Contains(out, []byte("sg-1")) {
+		t.Fatalf("an unmarked value was lost: %s", out)
+	}
+}
+
+func TestSensitiveRequiredFieldFailsTheLoadWithoutEchoingIt(t *testing.T) {
+	in := `{"format_version":"1.2","resource_changes":[{"address":"aws_s3_bucket_policy.p","type":"aws_s3_bucket_policy","change":{"actions":["create"],
+	"after":{"bucket":"b","policy":"{\"Statement\":[]} hunter2"},"after_sensitive":{"policy":true}}}]}`
+	_, _, err := ParseTerraformPlan([]byte(in))
+	if !errors.Is(err, ErrInvalidPlan) || !errors.Is(err, errSecretRequired) || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestATemporaryAccessKeyIdIsDroppedLikeALongLivedOne(t *testing.T) {
+	asia := "ASIA" + "IOSFODNN7EXAMPLE"
+	in := `{"format_version":"1.2","resource_changes":[{"address":"aws_s3_bucket.b","type":"aws_s3_bucket","change":{"actions":["create"],"after":{"bucket":"b","tags":{"Key":"` + asia + `","Short":"ASIA123"}}}}]}`
+	g, rep, err := ParseTerraformPlan([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Dropped) != 1 || rep.Dropped[0].Path != "after.tags.Key" {
+		t.Fatalf("dropped = %+v", rep.Dropped)
+	}
+	if out, _ := json.Marshal(g); bytes.Contains(out, []byte("ASIAIOSF")) {
+		t.Fatalf("leaked: %s", out)
+	}
+	// A required field holding one fails the load.
+	in = `{"format_version":"1.2","resource_changes":[{"address":"aws_s3_bucket_policy.p","type":"aws_s3_bucket_policy","change":{"actions":["create"],"after":{"bucket":"` + asia + `","policy":"{}"}}}]}`
+	if _, _, err := ParseTerraformPlan([]byte(in)); !errors.Is(err, errSecretRequired) || strings.Contains(err.Error(), "ASIA") {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -25,8 +25,9 @@ type resourceChange struct {
 	Address string `json:"address"`
 	Type    string `json:"type"`
 	Change  struct {
-		Actions []string       `json:"actions"`
-		After   map[string]any `json:"after"`
+		Actions        []string       `json:"actions"`
+		After          map[string]any `json:"after"`
+		AfterSensitive any            `json:"after_sensitive"`
 	} `json:"change"`
 }
 
@@ -41,7 +42,8 @@ func LoadTerraformPlan(path string) (*graph.Graph, *Report, error) {
 
 // ParseTerraformPlan converts Terraform plan JSON into the graph.
 // A type outside the v1 set is recorded in Skipped and is not a node.
-// A private-key header or an access-key id in any value is removed and recorded in the Report.
+// A value Terraform marks sensitive, a private-key header, or an access-key id (AKIA or ASIA) in any
+// value is removed and recorded in the Report.
 // If a required field held such a value, the error wraps ErrInvalidPlan (exit code 2).
 func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 	var p plan
@@ -68,6 +70,9 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 			return nil, nil, fmt.Errorf("%w: a resource address or type held a secret-shaped value", ErrInvalidPlan)
 		}
 		if rc.Change.After != nil {
+			// Terraform marks sensitive values in after_sensitive and keeps them in after. Drop those
+			// first, then scrub the values Terraform did not mark.
+			dropSensitive(rc.Change.After, rc.Change.AfterSensitive, rc.Address, "after", rep)
 			scrub(rc.Change.After, rc.Address, "after", rep)
 		}
 		switch rc.Type {
