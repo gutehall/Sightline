@@ -13,18 +13,15 @@ It runs **offline**, with no AWS credentials. The plan never leaves your machine
 
 ## Quick start
 
-**1. Install.** Download a release binary and check it against the release checksums:
+**1. Install.** With Go 1.22 or newer, one line:
 
 ```sh
-VERSION=v0.3.2   # a release tag from https://github.com/gutehall/Sightline/releases
-OS=darwin ARCH=arm64   # or linux / amd64
-gh release download "$VERSION" --repo gutehall/Sightline \
-  --pattern "sightline_${VERSION}_${OS}_${ARCH}.tar.gz" --pattern checksums.txt
-grep -F " sightline_${VERSION}_${OS}_${ARCH}.tar.gz" checksums.txt | shasum -a 256 -c -
-tar -xzf "sightline_${VERSION}_${OS}_${ARCH}.tar.gz" && ./sightline --help
+go install github.com/gutehall/Sightline/cmd/sightline@latest
 ```
 
-Or build from source: `go build -o sightline ./cmd/sightline`.
+That puts `sightline` in `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`, then run `sightline --help`.
+
+No Go? Download the archive for your system from the [latest release](https://github.com/gutehall/Sightline/releases/latest) (`sightline_<version>_<os>_<arch>.tar.gz`), unpack it, and put `sightline` on your `PATH`. The release also lists the SHA-256 sums in `checksums.txt`. The archives are the only way to get the opt-in `sightline-live` build (see the live read below).
 
 **2. Write a rule file** (`rules.yaml`). An empty list is valid; a rule file is always required:
 
