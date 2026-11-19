@@ -16,7 +16,7 @@ It runs **offline**, with no AWS credentials. The plan never leaves your machine
 **1. Install.** Download a release binary and check it against the release checksums:
 
 ```sh
-VERSION=v0.3.1   # a release tag from https://github.com/gutehall/Sightline/releases
+VERSION=v0.3.2   # a release tag from https://github.com/gutehall/Sightline/releases
 OS=darwin ARCH=arm64   # or linux / amd64
 gh release download "$VERSION" --repo gutehall/Sightline \
   --pattern "sightline_${VERSION}_${OS}_${ARCH}.tar.gz" --pattern checksums.txt
@@ -139,9 +139,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: gutehall/Sightline@v0.3.1
+      - uses: gutehall/Sightline@v0.3.2
         with:
-          version: v0.3.1
+          version: v0.3.2
           plan: infra/plan.json
           rules: infra/sightline-rules.yaml
 ```
