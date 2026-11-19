@@ -1270,3 +1270,61 @@ func TestV2ACLGraphsFromCloudFormationAndCDKGiveTheSameResult(t *testing.T) {
 		}
 	}
 }
+
+// --- prefix lists the plan states ---
+
+func prefixList(id string, cidrs ...string) graph.Resource {
+	return graph.Resource{Address: "pl-" + id, Type: graph.TypePrefixList, ID: id, CIDRs: cidrs}
+}
+
+func TestARouteToAPrefixListIsJudgedByTheCIDRsThePlanStates(t *testing.T) {
+	for name, c := range map[string]struct {
+		lists []graph.Resource
+		want  string
+	}{
+		"every CIDR is private":              {[]graph.Resource{prefixList("pl-0123", "10.1.0.0/16", "192.168.1.0/24")}, verdict.Unreachable},
+		"one CIDR is public":                 {[]graph.Resource{prefixList("pl-0123", "10.1.0.0/16", "203.0.113.0/24")}, verdict.Unknown},
+		"an IPv6 CIDR":                       {[]graph.Resource{prefixList("pl-0123", "2001:db8::/32")}, verdict.Unknown},
+		"the plan states no CIDR":            {[]graph.Resource{prefixList("pl-0123")}, verdict.Unknown},
+		"the list is not in the plan":        {nil, verdict.Unknown},
+		"a CIDR that does not parse":         {[]graph.Resource{prefixList("pl-0123", "10.1.0.0/16", "${Cidr}")}, verdict.Unknown},
+		"an AWS-managed list is not private": {[]graph.Resource{prefixList("pl-other", "10.1.0.0/16")}, verdict.Unknown},
+	} {
+		rs := append([]graph.Resource{subnet("s", "s-1", "rt"), table("rt", "rt"), route("r", "rt", "pl-0123", graph.TargetOther, "tgw-1")}, c.lists...)
+		if f := one(t, net(rs...), "s"); f.Result != c.want {
+			t.Errorf("%s: %+v, want %s", name, f, c.want)
+		}
+	}
+}
+
+func TestASecurityGroupRuleThatNamesAPrefixListIsMatchedLikeACIDR(t *testing.T) {
+	sg := func(list ...graph.Resource) *graph.Graph {
+		return ifaceWorld(func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) {
+				r.Rules = []graph.SGRule{{Direction: "ingress", Protocol: "tcp", FromPort: intp(443), ToPort: intp(443), PrefixLists: []string{"pl-1"}}}
+			})
+			g.Resources = append(g.Resources, list...)
+		})
+	}
+	for name, c := range map[string]struct {
+		g    *graph.Graph
+		want string
+		ev   string
+	}{
+		"the list holds the subnet":      {sg(prefixList("pl-1", "10.0.0.0/16")), verdict.Reachable, "ingress TCP 443 from 10.0.0.0/16 in prefix list pl-1"},
+		"the list holds another subnet":  {sg(prefixList("pl-1", "192.168.0.0/16")), verdict.Unreachable, "blocked:no security group on the endpoint allows TCP 443 from the subnet"},
+		"the list covers part of it":     {sg(prefixList("pl-1", "10.0.1.128/25")), verdict.Unknown, "which covers only part of the subnet"},
+		"the plan states no CIDR":        {sg(prefixList("pl-1")), verdict.Unknown, "whose CIDRs the plan does not state"},
+		"the list is not in the plan":    {sg(), verdict.Unknown, "whose CIDRs the plan does not state"},
+		"a later CIDR holds the subnet":  {sg(prefixList("pl-1", "192.168.0.0/16", "10.0.0.0/8")), verdict.Reachable, "in prefix list pl-1"},
+		"part of it, then a whole match": {sg(prefixList("pl-1", "10.0.1.128/25", "10.0.0.0/16")), verdict.Reachable, "10.0.0.0/16 in prefix list pl-1"},
+	} {
+		f := one(t, c.g, "app")
+		if f.Result != c.want || !hasEvidence(f, c.ev) {
+			t.Errorf("%s: %+v, want %s with %q", name, f, c.want, c.ev)
+		}
+		if f.Result == verdict.Reachable && hasUnknown(f.Evidence) {
+			t.Errorf("%s: a reachable finding carries unknown evidence: %+v", name, f)
+		}
+	}
+}

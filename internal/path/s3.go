@@ -24,17 +24,18 @@ const (
 const defaultRoute = "0.0.0.0/0"
 
 type index struct {
-	subnets   []graph.Resource
-	tables    map[string]graph.Resource // by id and by address
-	routes    map[string][]graph.Resource
-	endpoints map[string]graph.Resource
-	nats      map[string]graph.Resource
-	igws      map[string]graph.Resource
-	subnetBy  map[string]graph.Resource
-	acls      []graph.Resource // modeled network ACLs
-	ifaceEPs  []graph.Resource
-	sgs       map[string]graph.Resource
-	sgRules   map[string][]graph.SGRule
+	subnets     []graph.Resource
+	tables      map[string]graph.Resource // by id and by address
+	routes      map[string][]graph.Resource
+	endpoints   map[string]graph.Resource
+	nats        map[string]graph.Resource
+	igws        map[string]graph.Resource
+	subnetBy    map[string]graph.Resource
+	acls        []graph.Resource // modeled network ACLs
+	ifaceEPs    []graph.Resource
+	sgs         map[string]graph.Resource
+	prefixLists map[string]graph.Resource // by id and by address
+	sgRules     map[string][]graph.SGRule
 
 	tgws      map[string]graph.Resource
 	tgwAtts   map[string]graph.Resource
@@ -52,8 +53,9 @@ func build(g *graph.Graph) *index {
 		igws:      map[string]graph.Resource{},
 		subnetBy:  map[string]graph.Resource{},
 
-		sgs:     map[string]graph.Resource{},
-		sgRules: map[string][]graph.SGRule{},
+		sgs:         map[string]graph.Resource{},
+		prefixLists: map[string]graph.Resource{},
+		sgRules:     map[string][]graph.SGRule{},
 
 		tgws:      map[string]graph.Resource{},
 		tgwAtts:   map[string]graph.Resource{},
@@ -96,6 +98,8 @@ func build(g *graph.Graph) *index {
 			ix.ifaceEPs = append(ix.ifaceEPs, r)
 		case graph.TypeSecurityGroup:
 			put(ix.sgs, r)
+		case graph.TypePrefixList:
+			put(ix.prefixLists, r)
 		case graph.TypeTransitGateway:
 			put(ix.tgws, r)
 		case graph.TypeTransitGatewayAttachment:
@@ -178,7 +182,7 @@ func (ix *index) reachBase(s graph.Resource) (string, []string) {
 
 	// A route to something the model does not understand (Transit Gateway, peering, a network
 	// interface, ...) could carry S3 traffic unless its destination is private address space.
-	if r, ok := unmodeledRoute(routes); ok {
+	if r, ok := ix.unmodeledRoute(routes); ok {
 		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
 	}
 
@@ -242,7 +246,7 @@ func (ix *index) viaNAT(def graph.Resource, hops []string) (string, []string) {
 		return verdict.Unknown, append(hops, "unknown:route table "+ns.RouteTable+" is not in the plan")
 	}
 	hops = append(hops, "route-table:"+nrt.Address)
-	if r, ok := unmodeledRoute(ix.routesOf(nrt)); ok {
+	if r, ok := ix.unmodeledRoute(ix.routesOf(nrt)); ok {
 		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
 	}
 	nd, ok := defaultRouteOf(ix.routesOf(nrt))
@@ -286,14 +290,52 @@ func defaultRouteOf(routes []graph.Resource) (graph.Resource, bool) {
 // unmodeledRoute returns the first non-default route to a target the model does not understand
 // whose destination is not private address space. A default route to such a target is judged by
 // the default-route logic, which runs only when no gateway endpoint route for S3 wins.
-func unmodeledRoute(routes []graph.Resource) (graph.Resource, bool) {
+func (ix *index) unmodeledRoute(routes []graph.Resource) (graph.Resource, bool) {
 	for _, r := range routes {
 		unmodeled := r.TargetKind == graph.TargetOther || r.TargetKind == graph.TargetTransitGateway
-		if unmodeled && r.Destination != defaultRoute && !privateDestination(r.Destination) {
+		if unmodeled && r.Destination != defaultRoute && !ix.privateRoute(r.Destination) {
 			return r, true
 		}
 	}
 	return graph.Resource{}, false
+}
+
+// privateRoute reports whether a route's destination is inside private address space. A destination
+// that names a prefix list is private only when the plan states the list's CIDRs and every one is
+// IPv4 private address space. A list the plan does not state, an AWS-managed list, or a list with
+// no CIDRs is not private: the route could carry S3 traffic.
+func (ix *index) privateRoute(dest string) bool {
+	if privateDestination(dest) {
+		return true
+	}
+	ps, ok := ix.prefixCIDRs(dest)
+	if !ok {
+		return false
+	}
+	for _, p := range ps {
+		if !p.Addr().Is4() || !privateDestination(p.String()) {
+			return false
+		}
+	}
+	return true
+}
+
+// prefixCIDRs returns the prefixes the plan states for a prefix list, found by id or address. ok is
+// false when the plan does not hold the list, states no CIDR for it, or states one that is not a CIDR.
+func (ix *index) prefixCIDRs(id string) ([]netip.Prefix, bool) {
+	pl, found := ix.prefixLists[id]
+	if !found || len(pl.CIDRs) == 0 {
+		return nil, false
+	}
+	out := make([]netip.Prefix, 0, len(pl.CIDRs))
+	for _, c := range pl.CIDRs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, p)
+	}
+	return out, true
 }
 
 // privateDestination reports whether a destination CIDR is inside private address space, which
@@ -571,7 +613,7 @@ func (ix *index) egressSubnet(sub graph.Resource) (string, []string) {
 			break
 		}
 	}
-	if r, ok := unmodeledRoute(routes); ok {
+	if r, ok := ix.unmodeledRoute(routes); ok {
 		return verdict.Unknown, append(hops, "route:"+r.Address, "unknown:"+unmodeledReason(r))
 	}
 	def, ok := defaultRouteOf(routes)

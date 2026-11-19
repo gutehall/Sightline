@@ -450,6 +450,15 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 		n := base(graph.TypeNetworkACL)
 		n.ID, n.VPCID = key, a.str("VpcId")
 		return []graph.Resource{n}, true, nil
+	case "AWS::EC2::PrefixList":
+		n := base(graph.TypePrefixList)
+		n.ID, n.Name = key, a.str("PrefixListName")
+		for _, e := range a.list("Entries") {
+			if cidr := attrs(e).str("Cidr"); cidr != "" {
+				n.CIDRs = append(n.CIDRs, cidr)
+			}
+		}
+		return []graph.Resource{n}, true, nil
 	case "AWS::EC2::NatGateway":
 		n := base(graph.TypeNATGateway)
 		n.ID, n.Subnet = key, a.str("SubnetId")

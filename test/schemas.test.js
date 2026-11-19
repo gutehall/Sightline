@@ -123,6 +123,14 @@ const acl = () => ({
 });
 const v2Graph = () => ({ ...okGraph(), resources: [kmsKey(), secret(), table(), acl()] });
 
+test("a prefix list node validates and takes only its own fields", () => {
+  const g = okGraph();
+  g.resources.push({ address: "aws_ec2_managed_prefix_list.corp", type: "prefix_list", id: "pl-0a", name: "corp", cidrs: ["10.1.0.0/16"] });
+  assert.ok(graph(g), JSON.stringify(graph.errors));
+  g.resources[g.resources.length - 1].subnets = ["s"];
+  assert.equal(graph(g), false);
+});
+
 test("v2 graph nodes validate: KMS keys, secrets, tables, network ACLs", () => {
   assert.ok(graph(v2Graph()), JSON.stringify(graph.errors));
   const g = okGraph();

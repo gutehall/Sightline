@@ -116,6 +116,12 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 				folds.aclSubnets[id] = append(folds.aclSubnets[id], sub)
 			}
 			continue
+		case "aws_ec2_managed_prefix_list_entry":
+			a := attrs(rc.Change.After)
+			if id, cidr := a.str("prefix_list_id"), a.str("cidr"); id != "" && cidr != "" {
+				folds.prefixCIDRs[id] = append(folds.prefixCIDRs[id], cidr)
+			}
+			continue
 		case "aws_network_acl_rule":
 			a := attrs(rc.Change.After)
 			if id := a.str("network_acl_id"); id != "" {
@@ -340,6 +346,13 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 					RuleNumber: intOf(e["rule_no"]), Direction: dir, Action: e.str("action"), Protocol: e.str("protocol"),
 					CIDRBlock: e.str("cidr_block"), IPv6CIDR: e.str("ipv6_cidr_block"), FromPort: intOf(e["from_port"]), ToPort: intOf(e["to_port"]),
 				}))
+			}
+		}
+	case "aws_ec2_managed_prefix_list":
+		base.Type, base.ID, base.Name, base.ARN = graph.TypePrefixList, a.str("id"), a.str("name"), a.str("arn")
+		for _, item := range a.list("entry") {
+			if cidr := attrs(item).str("cidr"); cidr != "" {
+				base.CIDRs = append(base.CIDRs, cidr)
 			}
 		}
 	case "aws_nat_gateway":
