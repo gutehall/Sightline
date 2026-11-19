@@ -211,9 +211,9 @@ func TestCloudFormationNotATemplateIsInvalid(t *testing.T) {
 	good := `{"Resources":{}}`
 	for name, tc := range map[string]struct{ cs, tpl string }{
 		"template neither json nor yaml": {`{"Changes":[]}`, "Resources: [\n"},
-		"template no resources": {`{"Changes":[]}`, `{"AWSTemplateFormatVersion":"2010-09-09"}`},
-		"change set not json":   {"nope", good},
-		"change set no changes": {`{"StackName":"x"}`, good},
+		"template no resources":          {`{"Changes":[]}`, `{"AWSTemplateFormatVersion":"2010-09-09"}`},
+		"change set not json":            {"nope", good},
+		"change set no changes":          {`{"StackName":"x"}`, good},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := ParseCloudFormationChangeSet([]byte(tc.cs), []byte(tc.tpl), CFNOptions{}); !errors.Is(err, ErrInvalidPlan) {
