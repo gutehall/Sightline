@@ -260,3 +260,23 @@ func TestAPlanWhoseRequiredFieldWasSensitiveExitsTwo(t *testing.T) {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
 }
+
+func TestARuleCanRequireAPathToAServiceAndAnUnprovedOneFailsTheCheck(t *testing.T) {
+	rules := filepath.Join(t.TempDir(), "rules.json")
+	doc := `{"version":1,"rules":[
+	  {"id":"s3-path","kind":"require_path","service":"s3","subnet":"aws_subnet.private"},
+	  {"id":"kms-path","kind":"require_path","service":"kms","subnet":"aws_subnet.private"}]}`
+	if err := os.WriteFile(rules, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The v2 passing fixture has an S3 gateway endpoint and no KMS endpoint, so only the S3 path is proved.
+	r := sightline(t, "review", fx("v2", "passing", "plan.json"), "--rules", rules)
+	if r.code != 1 || strings.Join(failedRules(t, r), ",") != "kms-path" {
+		t.Fatalf("exit %d, failed %v\n%s", r.code, failedRules(t, r), r.stderr)
+	}
+	for _, f := range findings(t, r) {
+		if f.Kind == "path" && strings.Contains(f.ID, "reach-kms") && f.Result != "unreachable" {
+			t.Fatalf("%+v", f)
+		}
+	}
+}

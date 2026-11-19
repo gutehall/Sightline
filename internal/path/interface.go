@@ -29,8 +29,7 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 	var maybe [][]string
 	var notes []string
 	for _, ep := range ix.ifaceEPs {
-		kind := serviceKind(ep.Service)
-		if kind != s3Service {
+		if ix.kindOf(ep.Service) != thisService {
 			continue
 		}
 		m, ev := ix.evalInterfaceEndpoint(s, ep)
@@ -54,7 +53,7 @@ func (ix *index) reach(s graph.Resource) (string, []string) {
 
 	if result == verdict.Unreachable {
 		for _, ep := range ix.ifaceEPs {
-			if serviceKind(ep.Service) != privateLinkService || !sameVPCOrUnknown(s, ep) {
+			if ix.kindOf(ep.Service) != privateLinkService || !sameVPCOrUnknown(s, ep) {
 				continue
 			}
 			return verdict.Unknown, append(evidence, "unknown:PrivateLink endpoint "+ep.Address+" to service "+ep.Service+
@@ -68,22 +67,22 @@ type serviceClass int
 
 const (
 	otherAWSService serviceClass = iota
-	s3Service
+	thisService                  // an endpoint for the service the index judges
 	privateLinkService
 )
 
 // serviceKind classifies an endpoint's service name. An AWS service looks like
 // com.amazonaws.<region>.<service>. Anything else, including com.amazonaws.vpce.<region>.vpce-svc-...,
 // is a PrivateLink service.
-func serviceKind(service string) serviceClass {
+func (ix *index) kindOf(service string) serviceClass {
 	if strings.Contains(service, "${") {
 		return privateLinkService // not resolved: cannot be called an AWS service
 	}
 	if !strings.HasPrefix(service, "com.amazonaws.") || strings.Contains(service, ".vpce.") || strings.Contains(service, "vpce-svc-") {
 		return privateLinkService
 	}
-	if strings.HasSuffix(service, ".s3") {
-		return s3Service
+	if strings.HasSuffix(service, ix.svc.suffix) {
+		return thisService
 	}
 	return otherAWSService
 }
@@ -128,7 +127,7 @@ func (ix *index) evalInterfaceEndpoint(s, ep graph.Resource) (policy.Match, []st
 	}
 
 	// Its policy.
-	switch m, why := endpointPolicy(ep); m {
+	switch m, why := ix.endpointPolicy(ep); m {
 	case policy.No:
 		return policy.No, append(ev, "blocked:interface "+why)
 	case policy.Maybe:

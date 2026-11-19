@@ -482,7 +482,7 @@ func TestThePassingV2FixturePrintsAnAllowAndAReachablePath(t *testing.T) {
 	// The path crosses a fully stated network ACL, and the evidence names it.
 	var path verdict.Finding
 	for _, f := range v.Findings {
-		if f.Kind == "path" {
+		if f.Kind == "path" && f.Action == "reach-s3" {
 			path = f
 		}
 	}
@@ -614,6 +614,10 @@ func TestTheV1PassingFixtureStillPrintsTheSameFindings(t *testing.T) {
 	_, v, _, _ := review(t, fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"))
 	got := map[string]string{}
 	for _, f := range v.Findings {
+		// The paths to KMS, Secrets Manager, and DynamoDB are new findings (decision 0007); the rest must not move.
+		if f.Kind == "path" && f.Action != "reach-s3" {
+			continue
+		}
 		got[f.ID] = f.Result
 	}
 	want := map[string]string{
@@ -740,7 +744,7 @@ func existingVPCPlan(t *testing.T) string {
 
 func pathResult(v verdict.Verdict) string {
 	for _, f := range v.Findings {
-		if f.Kind == "path" {
+		if f.Kind == "path" && f.Action == "reach-s3" {
 			return f.Result
 		}
 	}

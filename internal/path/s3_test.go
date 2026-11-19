@@ -1328,3 +1328,178 @@ func TestASecurityGroupRuleThatNamesAPrefixListIsMatchedLikeACIDR(t *testing.T) 
 		}
 	}
 }
+
+// --- paths to KMS, Secrets Manager, and DynamoDB ---
+
+func svcFinding(t *testing.T, g *graph.Graph, subject, name string) verdict.Finding {
+	t.Helper()
+	for _, f := range EvaluateServiceReach(g) {
+		if f.Subject == subject && f.Resource == name {
+			return f
+		}
+	}
+	t.Fatalf("no %s finding for %s", name, subject)
+	return verdict.Finding{}
+}
+
+func TestEverySubnetGetsAPathFindingForEachDataService(t *testing.T) {
+	g := net(subnet("a", "s-a", "rt"), subnet("b", "s-b", "rt"), table("rt", "rt"))
+	fs := EvaluateServiceReach(g)
+	if len(fs) != 6 {
+		t.Fatalf("%d findings, want 6: %+v", len(fs), fs)
+	}
+	for _, f := range fs {
+		want := "path:" + f.Subject + ":reach-" + f.Resource + ":" + f.Resource
+		if f.ID != want || f.Kind != verdict.KindPath || f.Action != "reach-"+f.Resource ||
+			(f.Resource != "kms" && f.Resource != "secretsmanager" && f.Resource != "dynamodb") {
+			t.Errorf("%+v", f)
+		}
+	}
+	// The S3 finding is the same as before.
+	if f := one(t, g, "a"); f.ID != "path:a:reach-s3:s3" || f.Action != Action || f.Resource != Resource {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestTheS3GatewayEndpointDoesNotProveAPathToKMSSecretsManagerOrDynamoDB(t *testing.T) {
+	g := net(subnet("s", "s-1", "rt"), table("rt", "rt"),
+		endpoint("ep", "vpce-s3", "com.amazonaws.eu-north-1.s3", ""),
+		route("r", "rt", "pl", graph.TargetGatewayEndpoint, "vpce-s3"))
+	if f := one(t, g, "s"); f.Result != verdict.Reachable {
+		t.Fatalf("s3: %+v", f)
+	}
+	for _, name := range []string{"kms", "secretsmanager", "dynamodb"} {
+		f := svcFinding(t, g, "s", name)
+		if f.Result != verdict.Unreachable || !hasEvidence(f, "missing:route to ") {
+			t.Errorf("%s: %+v", name, f)
+		}
+	}
+}
+
+func TestANATPathProvesEveryServiceAndAnACLOnItIsJudgedForThatService(t *testing.T) {
+	g := func(extra ...graph.Resource) *graph.Graph {
+		return net(append([]graph.Resource{
+			subnet("priv", "sp", "rp"), subnet("pub", "sb", "rb"), table("rp", "rp"), table("rb", "rb"),
+			{Address: "nat", Type: graph.TypeNATGateway, ID: "nat-1", Subnet: "sb"},
+			{Address: "igw", Type: graph.TypeInternetGateway, ID: "igw-1"},
+			route("rd", "rp", "0.0.0.0/0", graph.TargetNATGateway, "nat-1"),
+			route("ri", "rb", "0.0.0.0/0", graph.TargetInternetGateway, "igw-1"),
+		}, extra...)...)
+	}
+	for _, name := range []string{"kms", "secretsmanager", "dynamodb"} {
+		if f := svcFinding(t, g(), "priv", name); f.Result != verdict.Reachable || !hasEvidence(f, "nat-gateway:nat") {
+			t.Errorf("%s: %+v", name, f)
+		}
+	}
+	// An ACL on the NAT subnet that drops the reply blocks the path, and the evidence names the service.
+	f := svcFinding(t, g(
+		aclOn("acl-priv", []string{"sp"}, outAllow, inAllow),
+		aclOn("acl-pub", []string{"sb"}, inAllow)), "priv", "kms")
+	if f.Result != verdict.Unreachable || !hasEvidence(f, "does not allow outbound TCP 443 to KMS") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func ifaceWorldFor(service string, mutate func(g *graph.Graph)) *graph.Graph {
+	return ifaceWorld(func(g *graph.Graph) {
+		set(g, "ep", func(r *graph.Resource) { r.Service = service })
+		if mutate != nil {
+			mutate(g)
+		}
+	})
+}
+
+func TestAnInterfaceEndpointForTheServiceProvesItsPath(t *testing.T) {
+	for _, c := range []struct{ name, service string }{
+		{"kms", "com.amazonaws.eu-north-1.kms"},
+		{"secretsmanager", "com.amazonaws.eu-north-1.secretsmanager"},
+		{"dynamodb", "com.amazonaws.eu-north-1.dynamodb"},
+	} {
+		g := ifaceWorldFor(c.service, nil)
+		f := svcFinding(t, g, "app", c.name)
+		if f.Result != verdict.Reachable || !hasEvidence(f, "interface-endpoint:ep") || hasUnknown(f.Evidence) {
+			t.Errorf("%s: %+v", c.name, f)
+		}
+		// The endpoint serves its own service only.
+		for _, other := range []string{"kms", "secretsmanager", "dynamodb"} {
+			if other == c.name {
+				continue
+			}
+			if f := svcFinding(t, g, "app", other); f.Result != verdict.Unreachable {
+				t.Errorf("a %s endpoint gave %s: %+v", c.name, other, f)
+			}
+		}
+		// Its facts decide it: a security group that does not allow the subnet blocks, an unstated one is unknown.
+		blocked := ifaceWorldFor(c.service, func(g *graph.Graph) {
+			set(g, "sg", func(r *graph.Resource) { r.Rules[0].CIDRBlocks = []string{"192.168.0.0/16"} })
+		})
+		if f := svcFinding(t, blocked, "app", c.name); f.Result != verdict.Unreachable {
+			t.Errorf("%s blocked: %+v", c.name, f)
+		}
+		nosg := ifaceWorldFor(c.service, func(g *graph.Graph) { drop(g, "sg") })
+		if f := svcFinding(t, nosg, "app", c.name); f.Result != verdict.Unknown {
+			t.Errorf("%s unstated: %+v", c.name, f)
+		}
+	}
+}
+
+func TestAnEndpointPolicyIsJudgedForTheServicesActions(t *testing.T) {
+	kmsAll := `{"Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:*","Resource":"*"}]}`
+	s3Only := `{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:*","Resource":"*"}]}`
+	kmsDeny := `{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"kms:*","Resource":"*"}]}`
+	for name, c := range map[string]struct{ policy, want string }{
+		"full for the service":      {kmsAll, verdict.Reachable},
+		"an S3 policy is not KMS's": {s3Only, verdict.Unknown},
+		"a deny of every action":    {kmsDeny, verdict.Unreachable},
+	} {
+		g := ifaceWorldFor("com.amazonaws.eu-north-1.kms", func(g *graph.Graph) {
+			set(g, "ep", func(r *graph.Resource) { r.Policy = json.RawMessage(c.policy) })
+		})
+		if f := svcFinding(t, g, "app", "kms"); f.Result != c.want {
+			t.Errorf("%s: %+v, want %s", name, f, c.want)
+		}
+	}
+}
+
+func TestADynamoDBGatewayEndpointRouteProvesItsPath(t *testing.T) {
+	g := func(policy string) *graph.Graph {
+		return net(subnet("s", "s-1", "rt"), table("rt", "rt"),
+			endpoint("ep", "vpce-d", "com.amazonaws.eu-north-1.dynamodb", policy),
+			route("r", "rt", "pl", graph.TargetGatewayEndpoint, "vpce-d"))
+	}
+	if f := svcFinding(t, g(""), "s", "dynamodb"); f.Result != verdict.Reachable || !hasEvidence(f, "gateway-endpoint:ep") {
+		t.Fatalf("%+v", f)
+	}
+	deny := `{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"dynamodb:*","Resource":"*"}]}`
+	if f := svcFinding(t, g(deny), "s", "dynamodb"); f.Result != verdict.Unreachable || !hasEvidence(f, "blocked:gateway endpoint policy denies the DynamoDB actions") {
+		t.Fatalf("%+v", f)
+	}
+	getOnly := `{"Statement":[{"Effect":"Allow","Principal":"*","Action":"dynamodb:GetItem","Resource":"*"}]}`
+	if f := svcFinding(t, g(getOnly), "s", "dynamodb"); f.Result != verdict.Unknown {
+		t.Fatalf("%+v", f)
+	}
+	// It does not serve KMS.
+	if f := svcFinding(t, g(""), "s", "kms"); f.Result != verdict.Unreachable {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestAPrivateLinkEndpointKeepsADataServicePathUnknown(t *testing.T) {
+	g := ifaceWorldFor("com.amazonaws.vpce.eu-north-1.vpce-svc-0123456789abcdef0", nil)
+	if f := svcFinding(t, g, "app", "kms"); f.Result != verdict.Unknown || !hasEvidence(f, "could proxy S3") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestADataServicePathIsNeverReachableWithUnknownEvidence(t *testing.T) {
+	for _, g := range []*graph.Graph{tf(t, "passing"), tf(t, "tgw-egress"), tf(t, "interface-endpoint"), tf(t, "v2/passing"), tf(t, "nat"), tf(t, "firewall")} {
+		for _, f := range EvaluateServiceReach(g) {
+			if f.Result == verdict.Reachable && (hasUnknown(f.Evidence) || hasEvidence(f, "blocked:")) {
+				t.Fatalf("%+v", f)
+			}
+			if f.Result == verdict.Unknown && !hasUnknown(f.Evidence) {
+				t.Fatalf("an unknown finding does not say why: %+v", f)
+			}
+		}
+	}
+}

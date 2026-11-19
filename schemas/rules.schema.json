@@ -28,6 +28,9 @@
           },
           {
             "$ref": "#/$defs/allowPrincipalAction"
+          },
+          {
+            "$ref": "#/$defs/requirePath"
           }
         ]
       }
@@ -87,6 +90,36 @@
           "const": "no_public_path"
         },
         "bucket": {
+          "$ref": "#/$defs/pattern"
+        }
+      }
+    },
+    "requirePath": {
+      "description": "Every matching subnet must be proved to reach the service. Unreachable and unknown both fail.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "service",
+        "subnet"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "const": "require_path"
+        },
+        "service": {
+          "enum": [
+            "s3",
+            "kms",
+            "secretsmanager",
+            "dynamodb"
+          ]
+        },
+        "subnet": {
           "$ref": "#/$defs/pattern"
         }
       }

@@ -51,6 +51,8 @@ func Apply(rs []Rule, g *graph.Graph, findings []verdict.Finding) []verdict.Find
 			out = append(out, ev.banCrossAccount(r)...)
 		case KindAllowPrincipalOn:
 			out = append(out, ev.principalAction(r)...)
+		case KindRequirePath:
+			out = append(out, ev.requirePath(r)...)
 		}
 	}
 	verdict.Sort(out)
@@ -445,5 +447,32 @@ func uniqSorted(in []string) []string {
 		out = append(out, s)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// ---- require_path: one finding per matching subnet ----
+
+// requirePath: every subnet that matches the pattern must be proved to reach the service. A path
+// finding that is unreachable denies; one that is unknown is unknown. A pattern that matches no
+// subnet cannot be proved, so it is unknown too, and fails.
+func (e *evaluator) requirePath(r Rule) []verdict.Finding {
+	action := "reach-" + r.Service
+	var out []verdict.Finding
+	for _, f := range e.findings {
+		if f.Kind != verdict.KindPath || f.Action != action || !matchPattern(r.Subnet, f.Subject) {
+			continue
+		}
+		result := verdict.Unknown
+		switch {
+		case f.Proves(verdict.Reachable):
+			result = verdict.Allow
+		case f.Result == verdict.Unreachable:
+			result = verdict.Deny
+		}
+		out = append(out, ruleFinding(r, f.Subject, KindRequirePath, f.ID, result, "finding:"+f.ID))
+	}
+	if len(out) == 0 {
+		return []verdict.Finding{ruleFinding(r, r.Subnet, KindRequirePath, "path:"+r.Subnet+":"+action, verdict.Unknown, "no-subnet-matches:"+r.Subnet)}
+	}
 	return out
 }

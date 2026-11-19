@@ -159,6 +159,7 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	findings := append(idf, path.EvaluateS3Reach(g)...)
+	findings = append(findings, path.EvaluateServiceReach(g)...)
 	findings = append(findings, rules.Apply(rs, g, findings)...)
 	v := verdict.New(findings)
 

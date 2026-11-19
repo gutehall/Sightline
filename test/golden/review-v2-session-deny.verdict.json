@@ -180,6 +180,32 @@
       ]
     },
     {
+      "id": "path:aws_subnet.private:reach-dynamodb:dynamodb",
+      "kind": "path",
+      "subject": "aws_subnet.private",
+      "action": "reach-dynamodb",
+      "resource": "dynamodb",
+      "result": "unreachable",
+      "evidence": [
+        "subnet:aws_subnet.private",
+        "route-table:aws_route_table.private",
+        "missing:route to DynamoDB (no gateway endpoint route for DynamoDB and no default route)"
+      ]
+    },
+    {
+      "id": "path:aws_subnet.private:reach-kms:kms",
+      "kind": "path",
+      "subject": "aws_subnet.private",
+      "action": "reach-kms",
+      "resource": "kms",
+      "result": "unreachable",
+      "evidence": [
+        "subnet:aws_subnet.private",
+        "route-table:aws_route_table.private",
+        "missing:route to KMS (no default route, and a gateway endpoint does not serve KMS)"
+      ]
+    },
+    {
       "id": "path:aws_subnet.private:reach-s3:s3",
       "kind": "path",
       "subject": "aws_subnet.private",
@@ -193,6 +219,19 @@
         "gateway-endpoint:aws_vpc_endpoint.s3",
         "network-acl:aws_network_acl.private (egress rule 100 allow)",
         "network-acl:aws_network_acl.private (ingress rule 100 allow)"
+      ]
+    },
+    {
+      "id": "path:aws_subnet.private:reach-secretsmanager:secretsmanager",
+      "kind": "path",
+      "subject": "aws_subnet.private",
+      "action": "reach-secretsmanager",
+      "resource": "secretsmanager",
+      "result": "unreachable",
+      "evidence": [
+        "subnet:aws_subnet.private",
+        "route-table:aws_route_table.private",
+        "missing:route to Secrets Manager (no default route, and a gateway endpoint does not serve Secrets Manager)"
       ]
     },
     {

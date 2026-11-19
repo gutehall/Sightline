@@ -618,3 +618,60 @@ func TestARuleFileMayNameAResourceOnBanCrossAccountPrincipal(t *testing.T) {
 		t.Fatalf("%+v %v", rs, err)
 	}
 }
+
+// ---- require_path ----
+
+func pathFinding(subject, service, result string) verdict.Finding {
+	return verdict.Finding{ID: "path:" + subject + ":reach-" + service + ":" + service, Kind: verdict.KindPath, Subject: subject,
+		Action: "reach-" + service, Resource: service, Result: result, Evidence: []string{"subnet:" + subject}}
+}
+
+func TestRequirePathPassesOnlyWhenEveryMatchingSubnetIsProvedReachable(t *testing.T) {
+	findings := []verdict.Finding{
+		pathFinding("aws_subnet.a", "kms", verdict.Reachable),
+		pathFinding("aws_subnet.b", "kms", verdict.Unreachable),
+		pathFinding("aws_subnet.c", "kms", verdict.Unknown),
+		pathFinding("aws_subnet.d", "dynamodb", verdict.Reachable),
+		pathFinding("other.e", "kms", verdict.Unreachable),
+	}
+	rs := []Rule{{ID: "kms", Kind: KindRequirePath, Service: "kms", Subnet: "aws_subnet.*"}}
+	got := map[string]string{}
+	for _, f := range Apply(rs, &graph.Graph{}, findings) {
+		got[f.Subject] = f.Result
+		if f.Kind != verdict.KindRule || f.RuleID != "kms" || f.Action != KindRequirePath || !strings.HasPrefix(f.Resource, "path:") {
+			t.Errorf("%+v", f)
+		}
+	}
+	want := map[string]string{"aws_subnet.a": verdict.Allow, "aws_subnet.b": verdict.Deny, "aws_subnet.c": verdict.Unknown}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if failed := Failed(Apply(rs, &graph.Graph{}, findings)); len(failed) != 2 {
+		t.Fatalf("an unreachable or unknown path must fail: %+v", failed)
+	}
+	// A pattern that matches no subnet cannot be proved: it is unknown, and unknown fails.
+	fs := Apply([]Rule{{ID: "none", Kind: KindRequirePath, Service: "kms", Subnet: "nothing"}}, &graph.Graph{}, findings)
+	if len(fs) != 1 || fs[0].Result != verdict.Unknown || len(Failed(fs)) != 1 {
+		t.Fatalf("%+v", fs)
+	}
+	// An unknown path is never turned into a pass, whatever the service.
+	if fs := Apply([]Rule{{ID: "d", Kind: KindRequirePath, Service: "dynamodb", Subnet: "aws_subnet.d"}}, &graph.Graph{}, findings); len(fs) != 1 || fs[0].Result != verdict.Allow {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+func TestARuleFileMayRequireAPath(t *testing.T) {
+	rs, err := Parse([]byte(`{"version":1,"rules":[{"id":"p","kind":"require_path","service":"secretsmanager","subnet":"aws_subnet.private*"}]}`))
+	if err != nil || len(rs) != 1 || rs[0].Service != "secretsmanager" || rs[0].Subnet != "aws_subnet.private*" {
+		t.Fatalf("%+v %v", rs, err)
+	}
+	for name, doc := range map[string]string{
+		"no service":      `{"version":1,"rules":[{"id":"p","kind":"require_path","subnet":"a"}]}`,
+		"no subnet":       `{"version":1,"rules":[{"id":"p","kind":"require_path","service":"kms"}]}`,
+		"unknown service": `{"version":1,"rules":[{"id":"p","kind":"require_path","service":"rds","subnet":"a"}]}`,
+	} {
+		if _, err := Parse([]byte(doc)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

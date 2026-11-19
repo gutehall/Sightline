@@ -208,13 +208,18 @@ type flow struct {
 	reqText, repText, peerText string
 }
 
-var s3Flow = flow{reqDir: "egress", repDir: "ingress", reqLo: s3Port, reqHi: s3Port, repLo: ephemeralLow, repHi: ephemeralHigh,
-	peer: s3Overlap, reqText: "outbound TCP 443 to S3", repText: "the reply: inbound TCP to ports 1024-65535 from S3", peerText: "S3's addresses"}
+// pathFlow is the traffic from a workload subnet to the service's public addresses: TCP 443 out, and
+// the reply back on the ephemeral ports.
+func (ix *index) pathFlow() flow {
+	l := ix.svc.label
+	return flow{reqDir: "egress", repDir: "ingress", reqLo: s3Port, reqHi: s3Port, repLo: ephemeralLow, repHi: ephemeralHigh,
+		peer: s3Overlap, reqText: "outbound TCP 443 to " + l, repText: "the reply: inbound TCP to ports 1024-65535 from " + l, peerText: l + "'s addresses"}
+}
 
-// subnetACL judges one subnet's ACL for S3. Yes means both directions allow, No means one of them
+// subnetACL judges one subnet's ACL for the service. Yes means both directions allow, No means one of them
 // provably denies, Maybe means the plan does not state enough.
 func (ix *index) subnetACL(subnetAddr string) (policy.Match, []string) {
-	return ix.subnetACLFlow(subnetAddr, s3Flow)
+	return ix.subnetACLFlow(subnetAddr, ix.pathFlow())
 }
 
 func (ix *index) subnetACLFlow(subnetAddr string, f flow) (policy.Match, []string) {

@@ -91,6 +91,13 @@ test("rule patterns: one trailing wildcard only", () => {
   assert.equal(r("*a"), false); assert.equal(r("a*b"), false); assert.equal(r("a**"), false);
 });
 
+test("require_path takes a service and a subnet pattern and nothing else", () => {
+  assert.ok(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "kms", subnet: "aws_subnet.private*" }] }), JSON.stringify(rules.errors));
+  assert.equal(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "rds", subnet: "a" }] }), false);
+  assert.equal(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "kms" }] }), false);
+  assert.equal(rules({ version: 1, rules: [{ id: "p", kind: "require_path", service: "kms", subnet: "a", bucket: "b" }] }), false);
+});
+
 test("unknown rule kind fails", () => {
   assert.equal(rules({ version: 1, rules: [{ id: "x", kind: "shell", command: "ls" }] }), false);
 });
