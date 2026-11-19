@@ -1080,22 +1080,109 @@ func TestANATPathCrossesBothSubnetsACLs(t *testing.T) {
 	}
 }
 
-func TestTransitGatewayAndInterfaceEndpointPathsStayUnknownWhenThePlanHasAnACL(t *testing.T) {
-	g := tgwWorld(nil)
-	if f := one(t, g, "app"); f.Result != verdict.Reachable {
-		t.Fatalf("without an ACL: %+v", f)
+func aclOn(address string, subnets []string, entries ...graph.ACLEntry) graph.Resource {
+	return graph.Resource{Address: address, Type: graph.TypeNetworkACL, ID: address, Subnets: subnets, Entries: entries, StatedDirections: []string{"egress", "ingress"}}
+}
+
+func TestATransitGatewayPathIsJudgedByTheACLsOfTheSubnetsItCrosses(t *testing.T) {
+	allow := func(g *graph.Graph) {
+		g.Resources = append(g.Resources,
+			aclOn("acl-app", []string{"s-app"}, outAllow, inAllow),
+			aclOn("acl-e", []string{"s-e"}, outAllow, inAllow),
+			aclOn("acl-pub", []string{"s-pub"}, outAllow, inAllow))
 	}
-	g.Resources = append(g.Resources, graph.Resource{Address: "acl", Type: graph.TypeNetworkACL, ID: "acl-1", Subnets: []string{"s-app"}, Entries: []graph.ACLEntry{outAllow, inAllow}, StatedDirections: []string{"egress", "ingress"}})
-	if f := one(t, g, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "not evaluated on a Transit Gateway path") {
-		t.Fatalf("transit gateway: %+v", f)
+	if f := one(t, tgwWorld(allow), "app"); f.Result != verdict.Reachable || !hasEvidence(f, "network-acl:acl-e (egress rule 100 allow)") {
+		t.Fatalf("every crossed subnet allows: %+v", f)
 	}
-	i := ifaceWorld(nil)
-	if f := one(t, i, "app"); f.Result != verdict.Reachable {
-		t.Fatalf("without an ACL: %+v", f)
+	// An ACL on a subnet the path does not enter changes nothing.
+	other := tgwWorld(func(g *graph.Graph) {
+		allow(g)
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "other", Type: graph.TypeSubnet, ID: "s-other", VPCID: "vpc-a"},
+			aclOn("acl-other", []string{"s-other"}))
+	})
+	if f := one(t, other, "app"); f.Result != verdict.Reachable || hasEvidence(f, "acl-other") {
+		t.Fatalf("an unrelated ACL: %+v", f)
 	}
-	i.Resources = append(i.Resources, graph.Resource{Address: "acl", Type: graph.TypeNetworkACL, ID: "acl-1", Subnets: []string{"s-app"}, Entries: []graph.ACLEntry{outAllow, inAllow}, StatedDirections: []string{"egress", "ingress"}})
-	if f := one(t, i, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "not evaluated on an interface endpoint path") {
-		t.Fatalf("interface endpoint: %+v", f)
+	// A crossed subnet the plan does not tie to an ACL leaves the path unknown.
+	noACL := tgwWorld(func(g *graph.Graph) {
+		g.Resources = append(g.Resources, aclOn("acl-app", []string{"s-app"}, outAllow, inAllow))
+	})
+	if f := one(t, noACL, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "subnet s-e is not associated with a network ACL") {
+		t.Fatalf("attachment subnet without an ACL: %+v", f)
+	}
+	// An ACL that denies on a crossed attachment subnet blocks the path.
+	deny := tgwWorld(func(g *graph.Graph) {
+		allow(g)
+		set(g, "acl-e", func(r *graph.Resource) { r.Entries = []graph.ACLEntry{inAllow} })
+	})
+	if f := one(t, deny, "app"); f.Result != verdict.Unreachable || !hasEvidence(f, "blocked:network ACL acl-e") {
+		t.Fatalf("egress attachment subnet denies: %+v", f)
+	}
+	// An attachment that names no subnets cannot be judged.
+	nameless := tgwWorld(func(g *graph.Graph) {
+		allow(g)
+		set(g, "att-a", func(r *graph.Resource) { r.Subnets = nil })
+	})
+	if f := one(t, nameless, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "subnets of Transit Gateway attachment att-a are not in the plan") {
+		t.Fatalf("attachment without subnets: %+v", f)
+	}
+	// Subnets of one attachment are a group: one that denies and one that allows is not decided.
+	mixed := tgwWorld(func(g *graph.Graph) {
+		allow(g)
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "s-e2", Type: graph.TypeSubnet, ID: "s-e2", VPCID: "vpc-e", RouteTable: "rt-e"},
+			aclOn("acl-e2", []string{"s-e2"}, inAllow))
+		set(g, "att-e", func(r *graph.Resource) { r.Subnets = []string{"s-e", "s-e2"} })
+	})
+	if f := one(t, mixed, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "do not all decide the same way") {
+		t.Fatalf("mixed attachment subnets: %+v", f)
+	}
+}
+
+func TestAnInterfaceEndpointPathIsJudgedByTheACLsOfTheSubnetsItCrosses(t *testing.T) {
+	toEP := ent(100, "egress", "allow", "tcp", "10.0.2.0/24", 443, 443)
+	fromEP := ent(100, "ingress", "allow", "tcp", "10.0.2.0/24", 1024, 65535)
+	toApp := ent(100, "egress", "allow", "tcp", "10.0.1.0/24", 1024, 65535)
+	fromApp := ent(100, "ingress", "allow", "tcp", "10.0.1.0/24", 443, 443)
+	world := func(epEntries ...graph.ACLEntry) *graph.Graph {
+		return ifaceWorld(func(g *graph.Graph) {
+			g.Resources = append(g.Resources,
+				aclOn("acl-app", []string{"s-app"}, toEP, fromEP),
+				aclOn("acl-ep", []string{"s-ep"}, epEntries...))
+		})
+	}
+	if f := one(t, world(fromApp, toApp), "app"); f.Result != verdict.Reachable || !hasEvidence(f, "network-acl:acl-ep (ingress rule 100 allow)") {
+		t.Fatalf("private rules allow: %+v", f)
+	}
+	if f := one(t, world(fromApp), "app"); f.Result != verdict.Unreachable || !hasEvidence(f, "blocked:network ACL acl-ep does not allow the reply") {
+		t.Fatalf("the endpoint subnet drops the reply: %+v", f)
+	}
+	// An ACL on a subnet the path does not enter changes nothing.
+	other := ifaceWorld(func(g *graph.Graph) {
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "other", Type: graph.TypeSubnet, ID: "s-other", VPCID: "vpc-1", CIDRBlock: "10.0.3.0/24"},
+			aclOn("acl-app", []string{"s-app"}, outAllow, inAllow),
+			aclOn("acl-ep", []string{"s-ep"}, ent(100, "ingress", "allow", "tcp", "0.0.0.0/0", 443, 443), ent(100, "egress", "allow", "tcp", "0.0.0.0/0", 1024, 65535)),
+			aclOn("acl-other", []string{"s-other"}))
+	})
+	if f := one(t, other, "app"); f.Result != verdict.Reachable || hasEvidence(f, "acl-other") {
+		t.Fatalf("an unrelated ACL: %+v", f)
+	}
+	// An endpoint subnet with no ACL in the plan leaves the path unknown.
+	noEP := ifaceWorld(func(g *graph.Graph) {
+		g.Resources = append(g.Resources, aclOn("acl-app", []string{"s-app"}, toEP, fromEP))
+	})
+	if f := one(t, noEP, "app"); f.Result != verdict.Unknown || !hasEvidence(f, "subnet ep-subnet is not associated with a network ACL") {
+		t.Fatalf("endpoint subnet without an ACL: %+v", f)
+	}
+	// Traffic inside one subnet is not filtered.
+	same := ifaceWorld(func(g *graph.Graph) {
+		g.Resources = append(g.Resources, aclOn("acl-app", []string{"s-app"}))
+		set(g, "ep", func(r *graph.Resource) { r.Subnets = []string{"s-app"} })
+	})
+	if f := one(t, same, "app"); f.Result != verdict.Reachable {
+		t.Fatalf("same subnet: %+v", f)
 	}
 }
 

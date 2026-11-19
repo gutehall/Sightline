@@ -24,32 +24,83 @@ const (
 )
 
 // applyACLs judges a path that was proved reachable by the routes against the network ACLs of the
-// subnets it crosses. evidence is the hop list; the subnets crossed are its "subnet:" entries.
+// subnets it crosses. evidence is the hop list. The subnets crossed are:
+//   - the source subnet and a NAT gateway's subnet ("subnet:" hops);
+//   - the subnets of each Transit Gateway attachment the path uses ("tgw-attachment:" hops);
+//   - the subnets of an interface endpoint ("interface-endpoint:" hops).
 //
-// A path through a Transit Gateway or an interface endpoint stays unknown when the plan has any
-// ACL, because the ACL is not evaluated on those hops.
+// An attachment or an endpoint has one network interface per subnet and the plan does not say which
+// one carries the path, so its subnets are judged as a group: the group allows only when every
+// subnet allows, blocks only when every subnet blocks, and is otherwise unknown. A subnet the path
+// does not enter is not judged, so its ACL does not change the result. A subnet the plan does not
+// name leaves the path unknown.
 func (ix *index) applyACLs(evidence []string) (string, []string) {
+	out := append([]string{}, evidence...)
+	var checks []aclCheck
+	var source string
+	var downstream []aclCheck
+	seenTGW := false
+	viaEndpoint := false // the source subnet is then judged against the endpoint, not against S3
 	for _, e := range evidence {
-		switch {
-		case strings.HasPrefix(e, "transit-gateway:"):
-			return verdict.Unknown, append(evidence, "unknown:the plan has a network ACL, which is not evaluated on a Transit Gateway path")
-		case strings.HasPrefix(e, "interface-endpoint:"):
-			return verdict.Unknown, append(evidence, "unknown:the plan has a network ACL, which is not evaluated on an interface endpoint path")
+		if strings.HasPrefix(e, "interface-endpoint:") {
+			viaEndpoint = true
 		}
+	}
+	done := map[string]bool{}
+	for _, e := range evidence {
+		kind, addr, _ := strings.Cut(e, ":")
+		switch kind {
+		case "subnet":
+			if source == "" {
+				source = addr
+			}
+			if viaEndpoint && addr == source {
+				done[e] = true
+				continue
+			}
+			m, ev := ix.subnetACL(addr)
+			if seenTGW {
+				if !done[e] {
+					downstream = append(downstream, aclCheck{m, ev})
+				}
+			} else if !done[e] {
+				checks = append(checks, aclCheck{m, ev})
+			}
+			done[e] = true
+		case "transit-gateway":
+			seenTGW = true
+		case "tgw-attachment":
+			if done[e] {
+				continue
+			}
+			done[e] = true
+			att, ok := ix.tgwAtts[addr]
+			if !ok || len(att.Subnets) == 0 {
+				checks = append(checks, aclCheck{policy.Maybe, []string{"unknown:the subnets of Transit Gateway attachment " + addr + " are not in the plan"}})
+				continue
+			}
+			var members []aclCheck
+			for _, id := range att.Subnets {
+				m, ev := ix.subnetACL(id)
+				members = append(members, aclCheck{m, ev})
+			}
+			checks = append(checks, group(members, "Transit Gateway attachment "+addr))
+		case "interface-endpoint":
+			if done[e] {
+				continue
+			}
+			done[e] = true
+			checks = append(checks, ix.endpointACLs(source, addr))
+		}
+	}
+	if len(downstream) > 0 {
+		checks = append(checks, group(downstream, "the subnets after the Transit Gateway"))
 	}
 
-	var crossed []string
-	for _, e := range evidence {
-		if strings.HasPrefix(e, "subnet:") {
-			crossed = append(crossed, strings.TrimPrefix(e, "subnet:"))
-		}
-	}
 	blocked, undecided := false, false
-	out := append([]string{}, evidence...)
-	for _, addr := range crossed {
-		m, ev := ix.subnetACL(addr)
-		out = append(out, ev...)
-		switch m {
+	for _, c := range checks {
+		out = append(out, c.ev...)
+		switch c.m {
 		case policy.No:
 			blocked = true
 		case policy.Maybe:
@@ -65,9 +116,108 @@ func (ix *index) applyACLs(evidence []string) (string, []string) {
 	return verdict.Reachable, out
 }
 
+type aclCheck struct {
+	m  policy.Match
+	ev []string
+}
+
+// group combines subnets that one hop may use any of.
+func group(members []aclCheck, what string) aclCheck {
+	var ev []string
+	yes, no := 0, 0
+	for _, c := range members {
+		ev = append(ev, c.ev...)
+		switch c.m {
+		case policy.Yes:
+			yes++
+		case policy.No:
+			no++
+		}
+	}
+	switch {
+	case len(members) > 0 && yes == len(members):
+		return aclCheck{policy.Yes, ev}
+	case len(members) > 0 && no == len(members):
+		return aclCheck{policy.No, ev}
+	}
+	return aclCheck{policy.Maybe, append(ev, "unknown:the network ACLs of "+what+" do not all decide the same way, and the plan does not say which subnet carries the path")}
+}
+
+// endpointACLs judges the ACLs between the source subnet and the subnets of an interface endpoint.
+// The traffic is private: it goes to the endpoint's network interface, not to S3's public addresses.
+func (ix *index) endpointACLs(source, epAddr string) aclCheck {
+	var ep graph.Resource
+	found := false
+	for _, r := range ix.ifaceEPs {
+		if r.Address == epAddr {
+			ep, found = r, true
+		}
+	}
+	if !found || len(ep.Subnets) == 0 {
+		return aclCheck{policy.Maybe, []string{"unknown:the subnets of interface endpoint " + epAddr + " are not in the plan"}}
+	}
+	src, ok := ix.subnetBy[source]
+	if !ok {
+		return aclCheck{policy.Maybe, []string{"unknown:subnet " + source + " is not in the plan, so its network ACL cannot be found"}}
+	}
+	var members []aclCheck
+	for _, id := range ep.Subnets {
+		es, ok := ix.subnetBy[id]
+		if !ok {
+			members = append(members, aclCheck{policy.Maybe, []string{"unknown:endpoint subnet " + id + " is not in the plan"}})
+			continue
+		}
+		members = append(members, ix.subnetPairACL(src, es))
+	}
+	return group(members, "interface endpoint "+epAddr)
+}
+
+// subnetPairACL judges a request from src to an interface endpoint in es: TCP 443 out of src and
+// into es, and the reply back. Within one subnet no network ACL applies.
+func (ix *index) subnetPairACL(src, es graph.Resource) aclCheck {
+	if src.Address == es.Address {
+		return aclCheck{policy.Yes, []string{"note:the interface endpoint is in the same subnet, so no network ACL applies"}}
+	}
+	sp, err1 := netip.ParsePrefix(src.CIDRBlock)
+	ep, err2 := netip.ParsePrefix(es.CIDRBlock)
+	if err1 != nil || err2 != nil {
+		return aclCheck{policy.Maybe, []string{"unknown:the CIDR of subnet " + src.Address + " or " + es.Address + " is not in the plan, so its network ACL cannot be matched"}}
+	}
+	from := flow{reqDir: "egress", repDir: "ingress", reqLo: s3Port, reqHi: s3Port, repLo: ephemeralLow, repHi: ephemeralHigh,
+		peer: prefixOverlap(ep), reqText: "outbound TCP 443 to the interface endpoint", repText: "the reply: inbound TCP to ports 1024-65535 from the interface endpoint", peerText: "the endpoint subnet's addresses"}
+	to := flow{reqDir: "ingress", repDir: "egress", reqLo: s3Port, reqHi: s3Port, repLo: ephemeralLow, repHi: ephemeralHigh,
+		peer: prefixOverlap(sp), reqText: "inbound TCP 443 from the workload subnet", repText: "the reply: outbound TCP to ports 1024-65535 to the workload subnet", peerText: "the workload subnet's addresses"}
+	m1, ev1 := ix.subnetACLFlow(src.Address, from)
+	m2, ev2 := ix.subnetACLFlow(es.Address, to)
+	ev := append(ev1, ev2...)
+	switch {
+	case m1 == policy.No || m2 == policy.No:
+		return aclCheck{policy.No, ev}
+	case m1 == policy.Maybe || m2 == policy.Maybe:
+		return aclCheck{policy.Maybe, ev}
+	}
+	return aclCheck{policy.Yes, ev}
+}
+
+// flow describes the traffic an ACL judges: a request in one direction and the reply in the other.
+type flow struct {
+	reqDir, repDir             string
+	reqLo, reqHi               int
+	repLo, repHi               int
+	peer                       func(graph.ACLEntry) addrRelation
+	reqText, repText, peerText string
+}
+
+var s3Flow = flow{reqDir: "egress", repDir: "ingress", reqLo: s3Port, reqHi: s3Port, repLo: ephemeralLow, repHi: ephemeralHigh,
+	peer: s3Overlap, reqText: "outbound TCP 443 to S3", repText: "the reply: inbound TCP to ports 1024-65535 from S3", peerText: "S3's addresses"}
+
 // subnetACL judges one subnet's ACL for S3. Yes means both directions allow, No means one of them
 // provably denies, Maybe means the plan does not state enough.
 func (ix *index) subnetACL(subnetAddr string) (policy.Match, []string) {
+	return ix.subnetACLFlow(subnetAddr, s3Flow)
+}
+
+func (ix *index) subnetACLFlow(subnetAddr string, f flow) (policy.Match, []string) {
 	sub, ok := ix.subnetBy[subnetAddr]
 	if !ok {
 		return policy.Maybe, []string{"unknown:subnet " + subnetAddr + " is not in the plan, so its network ACL cannot be found"}
@@ -93,16 +243,16 @@ func (ix *index) subnetACL(subnetAddr string) (policy.Match, []string) {
 		}
 	}
 
-	out, outEv := judge(acl, "egress", s3Port, s3Port)
-	in, inEv := judge(acl, "ingress", ephemeralLow, ephemeralHigh)
-	ev = append(ev, outEv, inEv)
+	req, reqEv := judge(acl, f.reqDir, f.reqLo, f.reqHi, f.peer)
+	rep, repEv := judge(acl, f.repDir, f.repLo, f.repHi, f.peer)
+	ev = append(ev, reqEv, repEv)
 	switch {
-	case out == policy.No:
-		return policy.No, append(ev, "blocked:network ACL "+acl.Address+" does not allow outbound TCP 443 to S3")
-	case in == policy.No:
-		return policy.No, append(ev, "blocked:network ACL "+acl.Address+" does not allow the reply: inbound TCP to ports 1024-65535 from S3")
-	case out == policy.Maybe || in == policy.Maybe:
-		return policy.Maybe, append(ev, "unknown:network ACL "+acl.Address+" has a rule that cannot be matched to S3's addresses or ports")
+	case req == policy.No:
+		return policy.No, append(ev, "blocked:network ACL "+acl.Address+" does not allow "+f.reqText)
+	case rep == policy.No:
+		return policy.No, append(ev, "blocked:network ACL "+acl.Address+" does not allow "+f.repText)
+	case req == policy.Maybe || rep == policy.Maybe:
+		return policy.Maybe, append(ev, "unknown:network ACL "+acl.Address+" has a rule that cannot be matched to "+f.peerText+" or ports")
 	}
 	return policy.Yes, ev
 }
@@ -119,8 +269,8 @@ func (ix *index) aclOf(sub graph.Resource) (graph.Resource, bool) {
 }
 
 // judge applies the entries of one direction, in rule number order, to TCP traffic on ports
-// lo..hi to or from S3's public addresses. The first entry that could match decides.
-func judge(acl graph.Resource, direction string, lo, hi int) (policy.Match, string) {
+// lo..hi to or from the peer addresses. The first entry that could match decides.
+func judge(acl graph.Resource, direction string, lo, hi int, peer func(graph.ACLEntry) addrRelation) (policy.Match, string) {
 	var entries []graph.ACLEntry
 	for _, e := range acl.Entries {
 		if e.Direction == direction {
@@ -138,7 +288,7 @@ func judge(acl graph.Resource, direction string, lo, hi int) (policy.Match, stri
 		if !overlaps {
 			continue
 		}
-		addr := s3Overlap(e)
+		addr := peer(e)
 		if addr == noOverlap {
 			continue // its CIDR cannot contain S3's public addresses
 		}
@@ -198,6 +348,27 @@ func s3Overlap(e graph.ACLEntry) addrRelation {
 		return noOverlap
 	}
 	return mayOverlap
+}
+
+// prefixOverlap relates an entry's CIDR to a subnet's: an entry that contains the subnet covers it,
+// a disjoint one cannot match it, and one that covers only part of it may match.
+func prefixOverlap(p netip.Prefix) func(graph.ACLEntry) addrRelation {
+	return func(e graph.ACLEntry) addrRelation {
+		if e.CIDRBlock == "" {
+			return noOverlap
+		}
+		ep, err := netip.ParsePrefix(e.CIDRBlock)
+		if err != nil {
+			return mayOverlap
+		}
+		switch {
+		case ep.Bits() <= p.Bits() && ep.Contains(p.Addr()):
+			return coversS3
+		case ep.Overlaps(p):
+			return mayOverlap
+		}
+		return noOverlap
+	}
 }
 
 func describeEntry(e graph.ACLEntry) string {
