@@ -45,5 +45,5 @@ Rule file fields, by kind:
 |------|--------|
 | `allowed_regions` | `regions` |
 | `no_public_path` | `bucket` |
-| `ban_cross_account_principal` | optional `bucket` (default: every bucket) |
+| `ban_cross_account_principal` | optional `bucket` (default: every bucket), optional `resource` (a key, secret, or table: judges its own policy) |
 | `allow_principal_action` | `principal`, `action`, `bucket` |

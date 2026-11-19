@@ -555,3 +555,66 @@ func TestAnS3RuleMayNameTheBucketWithResource(t *testing.T) {
 		t.Fatalf("%+v", fs)
 	}
 }
+
+func dataGraph(policy string) *graph.Graph {
+	doc := func() json.RawMessage {
+		if policy == "" {
+			return nil
+		}
+		return json.RawMessage(`{"Statement":[` + policy + `]}`)
+	}
+	return &graph.Graph{Version: 1, Source: graph.Source{Kind: "terraform"}, Resources: []graph.Resource{
+		{Address: "aws_s3_bucket.b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"},
+		{Address: "aws_iam_role.r", Type: graph.TypeIAMRole, Name: "r", ARN: "arn:aws:iam::1:role/r"},
+		{Address: "aws_kms_key.k", Type: graph.TypeKMSKey, ID: "k-1", Name: "alias/app", ARN: "arn:aws:kms:eu-north-1:1:key/k-1", Policy: doc()},
+		{Address: "aws_secretsmanager_secret.s", Type: graph.TypeSecret, Name: "app/db", ARN: "arn:aws:secretsmanager:eu-north-1:1:secret:app/db-AbCdEf", Policy: doc()},
+		{Address: "aws_dynamodb_table.t", Type: graph.TypeDynamoDBTable, Name: "orders", ARN: "arn:aws:dynamodb:eu-north-1:1:table/orders", Policy: doc()},
+	}}
+}
+
+func TestBanCrossAccountJudgesTheKeySecretAndTablePoliciesWhenARuleNamesThem(t *testing.T) {
+	allow := func(principal, extra string) string {
+		return `{"Sid":"S","Effect":"Allow","Principal":` + principal + `,"Action":"*","Resource":"*"` + extra + `}`
+	}
+	other := `{"AWS":"arn:aws:iam::2:root"}`
+	for name, c := range map[string]struct {
+		stmt string
+		want string
+	}{
+		"no policy":                         {"", verdict.Allow},
+		"same account":                      {allow(`{"AWS":"arn:aws:iam::1:root"}`, ""), verdict.Allow},
+		"another account":                   {allow(other, ""), verdict.Deny},
+		"anyone":                            {allow(`"*"`, ""), verdict.Deny},
+		"deny statement":                    {`{"Effect":"Deny","Principal":"*","Action":"*","Resource":"*"}`, verdict.Allow},
+		"outsider under an unknown key":     {allow(other, `,"Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-1"}}`), verdict.Unknown},
+		"outsider under a false condition":  {allow(other, `,"Condition":{"StringEquals":{"aws:PrincipalAccount":"3"}}`), verdict.Allow},
+		"outsider under a true condition":   {allow(other, `,"Condition":{"StringEquals":{"aws:PrincipalAccount":"2"}}`), verdict.Deny},
+		"anyone under an account condition": {allow(`"*"`, `,"Condition":{"StringEquals":{"aws:PrincipalAccount":"1"}}`), verdict.Unknown},
+	} {
+		fs := Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount, Resource: "*"}}, dataGraph(c.stmt), nil)
+		got := map[string]string{}
+		for _, f := range fs {
+			got[f.Subject] = f.Result
+		}
+		if len(fs) != 3 || got["key-policy"] != c.want || got["secret-policy"] != c.want || got["table-policy"] != c.want {
+			t.Errorf("%s: %+v, want %s for a key, a secret, and a table", name, fs, c.want)
+		}
+	}
+	// A key matches by its alias, and the finding names the resource.
+	fs := Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount, Resource: "alias/app"}}, dataGraph(allow(other, "")), nil)
+	if len(fs) != 1 || fs[0].Resource != "arn:aws:kms:eu-north-1:1:key/k-1" || fs[0].Result != verdict.Deny {
+		t.Fatalf("%+v", fs)
+	}
+	// A rule that names no resource keeps today's findings: buckets only.
+	fs = Apply([]Rule{{ID: "ban", Kind: KindBanCrossAccount}}, dataGraph(allow(other, "")), nil)
+	if len(fs) != 1 || fs[0].Subject != "bucket-policy" {
+		t.Fatalf("%+v", fs)
+	}
+}
+
+func TestARuleFileMayNameAResourceOnBanCrossAccountPrincipal(t *testing.T) {
+	rs, err := Parse([]byte(`{"version":1,"rules":[{"id":"no-outsiders","kind":"ban_cross_account_principal","resource":"alias/app-*"}]}`))
+	if err != nil || len(rs) != 1 || rs[0].Resource != "alias/app-*" {
+		t.Fatalf("%+v %v", rs, err)
+	}
+}

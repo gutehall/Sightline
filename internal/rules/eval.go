@@ -215,7 +215,7 @@ func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
 	return out
 }
 
-// ---- ban_cross_account_principal: one finding per matching bucket ----
+// ---- ban_cross_account_principal: one finding per matching resource ----
 
 func (e *evaluator) planAccounts() map[string]bool {
 	accts := map[string]bool{}
@@ -223,11 +223,12 @@ func (e *evaluator) planAccounts() map[string]bool {
 		if r.Change == "delete" {
 			continue
 		}
-		if r.Type == graph.TypeIAMRole || r.Type == graph.TypeS3Bucket {
+		switch r.Type {
+		case graph.TypeIAMRole, graph.TypeS3Bucket, graph.TypeKMSKey, graph.TypeSecret, graph.TypeDynamoDBTable:
 			if r.AccountID != "" {
 				accts[r.AccountID] = true
 			}
-			if a := policy.AccountOf(r.ARN); a != "" {
+			if a := policy.AccountOf(r.ARN); a != "" && r.Type == graph.TypeIAMRole {
 				accts[a] = true
 			}
 		}
@@ -245,28 +246,20 @@ func accountOfPrincipal(p string) string {
 	return policy.AccountOf(p)
 }
 
-// banCrossAccount: a bucket policy Allow that names a principal outside the plan's accounts, or
-// anyone ("*"), denies. An outsider only under a Condition, a placeholder, or NotPrincipal is
-// unknown. If the plan's own account cannot be told (no role or bucket carries one), an AWS
-// principal cannot be called inside or outside, so the result is unknown.
+// banCrossAccount: a policy Allow that names a principal outside the plan's accounts, or anyone
+// ("*"), denies. An outsider only under a Condition the review cannot decide, a placeholder, or
+// NotPrincipal is unknown. If the plan's own account cannot be told (no role, bucket, key, secret,
+// or table carries one), an AWS principal cannot be called inside or outside, so the result is unknown.
+//
+// The rule judges bucket policies by `bucket` (every bucket when neither field is given, as before)
+// and the policies of keys, secrets, and tables by `resource`. A key matches by its alias or its id.
 func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
-	pattern := r.Bucket
-	if pattern == "" {
-		pattern = "*"
-	}
 	accts := e.planAccounts()
 	var out []verdict.Finding
-	for _, b := range e.matching(pattern) {
+	judge := func(subject, ref, what string, policies [][]policy.Statement, unreadable []string) {
 		var denies, unknowns []string
-		for _, res := range e.g.Resources {
-			if res.Change == "delete" || res.Type != graph.TypeS3BucketPolicy || res.Bucket != b.name {
-				continue
-			}
-			sts, err := policy.Parse(res.Policy, res.Address)
-			if err != nil {
-				unknowns = append(unknowns, "unreadable-policy:"+res.Address)
-				continue
-			}
+		unknowns = append(unknowns, unreadable...)
+		for _, sts := range policies {
 			for _, s := range sts {
 				if s.Effect != "Allow" {
 					continue
@@ -278,21 +271,55 @@ func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
 		}
 		switch {
 		case len(denies) > 0:
-			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Deny, uniqSorted(denies)...))
+			out = append(out, ruleFinding(r, subject, KindBanCrossAccount, ref, verdict.Deny, uniqSorted(denies)...))
 		case len(unknowns) > 0:
-			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Unknown, uniqSorted(unknowns)...))
+			out = append(out, ruleFinding(r, subject, KindBanCrossAccount, ref, verdict.Unknown, uniqSorted(unknowns)...))
 		default:
-			out = append(out, ruleFinding(r, "bucket-policy", KindBanCrossAccount, b.arn, verdict.Allow, "no bucket policy allows a principal outside the plan's accounts"))
+			out = append(out, ruleFinding(r, subject, KindBanCrossAccount, ref, verdict.Allow, "no "+what+" allows a principal outside the plan's accounts"))
+		}
+	}
+
+	if r.Bucket != "" || r.Resource == "" {
+		pattern := r.Bucket
+		if pattern == "" {
+			pattern = "*"
+		}
+		for _, b := range e.matching(pattern) {
+			var policies [][]policy.Statement
+			var unreadable []string
+			for _, res := range e.g.Resources {
+				if res.Change == "delete" || res.Type != graph.TypeS3BucketPolicy || res.Bucket != b.name {
+					continue
+				}
+				sts, err := policy.Parse(res.Policy, res.Address)
+				if err != nil {
+					unreadable = append(unreadable, "unreadable-policy:"+res.Address)
+					continue
+				}
+				policies = append(policies, sts)
+			}
+			judge("bucket-policy", b.arn, "bucket policy", policies, unreadable)
+		}
+	}
+	if r.Resource != "" {
+		for _, t := range identity.Targets(e.g) {
+			if t.Kind == identity.KindBucket || !matchesAny(r.Resource, t.Names) {
+				continue
+			}
+			judge(t.Kind+"-policy", t.Ref, t.Kind+" policy", [][]policy.Statement{t.Statements}, nil)
 		}
 	}
 	return out
 }
 
+// outsiders lists the principals a statement lets in from outside the plan's accounts. A Condition
+// is decided only from the closed set of facts the graph holds: for a named principal, its account.
+// A Condition that is proved false means the statement does not let the principal in.
 func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies, unknowns []string) {
 	ref := s.Ref()
-	add := func(m policy.Match, what string) {
-		if m == policy.Yes && s.HasCondition {
-			m = policy.Maybe
+	add := func(m policy.Match, what, account string) {
+		if m == policy.Yes {
+			m = s.AppliesWith(policy.Facts{PrincipalAccount: account}, policy.Yes)
 		}
 		switch m {
 		case policy.Yes:
@@ -302,23 +329,24 @@ func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies
 		}
 	}
 	if s.NotPrincipal {
-		add(policy.Maybe, "NotPrincipal")
+		add(policy.Maybe, "NotPrincipal", "")
 	}
 	if s.AnyPrincipal {
-		add(policy.Yes, "*")
+		add(policy.Yes, "*", "")
 	}
 	for _, p := range s.AWS {
+		acct := accountOfPrincipal(p)
 		switch {
 		case p == "*":
-			add(policy.Yes, "*")
+			add(policy.Yes, "*", "")
 		case strings.Contains(p, "${"):
-			add(policy.Maybe, p)
-		case accountOfPrincipal(p) == "":
-			add(policy.Maybe, p) // an unrecognized principal form
+			add(policy.Maybe, p, "")
+		case acct == "":
+			add(policy.Maybe, p, "") // an unrecognized principal form
 		case len(accts) == 0:
-			add(policy.Maybe, p) // the plan's own account is not known
-		case !accts[accountOfPrincipal(p)]:
-			add(policy.Yes, p)
+			add(policy.Maybe, p, "") // the plan's own account is not known
+		case !accts[acct]:
+			add(policy.Yes, p, acct)
 		}
 	}
 	return denies, unknowns

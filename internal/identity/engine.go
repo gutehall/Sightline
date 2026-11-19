@@ -60,6 +60,10 @@ type Target struct {
 	Name  string   // the name findings carry in their id
 	Names []string // every name a rule may use for it: a bucket name, a key id and alias, a secret or table name
 	Ref   string   // the ARN, or kind:name when the plan does not give one: Finding.Resource
+
+	// Statements are the statements of the resource's own policy: a bucket policy, a key policy, a
+	// secret policy, or a table policy. Empty when the plan gives none.
+	Statements []policy.Statement
 }
 
 // ActionsFor returns the actions evaluated for a kind of resource.
@@ -118,6 +122,7 @@ func Targets(g *graph.Graph) []Target {
 	out := make([]Target, len(ts))
 	for i, t := range ts {
 		out[i] = t.Target
+		out[i].Statements = t.pol
 	}
 	return out
 }

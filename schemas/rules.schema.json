@@ -107,6 +107,9 @@
         },
         "bucket": {
           "$ref": "#/$defs/pattern"
+        },
+        "resource": {
+          "$ref": "#/$defs/pattern"
         }
       }
     },
