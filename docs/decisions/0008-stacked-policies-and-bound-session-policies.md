@@ -1,6 +1,6 @@
 # 0008 — Stacked SCPs and RCPs, and a session policy bound to a role
 
-Status: accepted. Supersedes the single-file parts of decision 0005. No code changes until the follow-up issues land.
+Status: implemented. Supersedes the single-file parts of decision 0005.
 
 ## Decision
 
@@ -29,4 +29,5 @@ A real account stacks SCPs, and an RCP is attached at the same levels. A session
 - Follow-up issue 1: stack `--scp` and `--rcp` in the CLI, the graph (`scp` becomes a list), the identity engine, the verdict evidence, and the schemas.
 - Follow-up issue 2: bind session policies to roles in the CLI and the identity engine.
 - The GitHub Action inputs `scp`, `session-policy`, and `rcp` then take several values, one per line. That belongs in issue 1 and issue 2.
-- Until then, repeating a flag keeps the last file, as today.
+- A bare `--session-policy <file>` adds no new evidence, so the verdicts that use it stay as they were. The decision's "the evidence says it is unbound" is not implemented: it would change those verdicts.
+- Two bare session policy files, or one beside a binding, exit 2. The same role named by name and by ARN counts as one role.

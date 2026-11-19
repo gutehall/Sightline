@@ -724,3 +724,44 @@ func TestReviewStepAnnotatesEachFailedRuleAndKeepsStdoutTheVerdict(t *testing.T)
 		t.Fatalf("exit %d: %s", code, out)
 	}
 }
+
+func TestReviewStepStacksOneFlagPerLineOfEachPolicyInput(t *testing.T) {
+	run := script(t, "Review")
+	dir, argsFile := fakeSightline(t, 0)
+	code, out := runScript(t, run, map[string]string{
+		"GITHUB_OUTPUT":  filepath.Join(t.TempDir(), "output"),
+		"SIGHTLINE_PLAN": "plan.json", "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": "false",
+		"SIGHTLINE_SCP":            "scp/root.json\nscp/ou.json\n\nscp/account.json\n",
+		"SIGHTLINE_RCP":            "rcp/one.json\nrcp/two.json",
+		"SIGHTLINE_SESSION_POLICY": "app=session/app.json\narn:aws:iam::111111111111:role/job=session/job.json",
+	}, dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	raw, _ := os.ReadFile(argsFile)
+	want := []string{"review", "plan.json", "--rules", "r.yaml",
+		"--scp", "scp/root.json", "--scp", "scp/ou.json", "--scp", "scp/account.json",
+		"--session-policy", "app=session/app.json", "--session-policy", "arn:aws:iam::111111111111:role/job=session/job.json",
+		"--rcp", "rcp/one.json", "--rcp", "rcp/two.json"}
+	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("args = %v\nwant %v", got, want)
+	}
+	// A line is one argument: a value cannot add a flag or run a command.
+	marker := filepath.Join(t.TempDir(), "pwned")
+	dir, argsFile = fakeSightline(t, 0)
+	evil := "a.json; touch " + marker + " #"
+	if code, out := runScript(t, run, map[string]string{
+		"GITHUB_OUTPUT":  filepath.Join(t.TempDir(), "output"),
+		"SIGHTLINE_PLAN": "plan.json", "SIGHTLINE_RULES": "r.yaml", "SIGHTLINE_TEMPLATE": "", "SIGHTLINE_ACCOUNT_ID": "", "SIGHTLINE_REGION": "", "SIGHTLINE_LIVE": "false",
+		"SIGHTLINE_SCP": evil,
+	}, dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("an input ran as a command")
+	}
+	raw, _ = os.ReadFile(argsFile)
+	if !strings.Contains(string(raw), evil) {
+		t.Fatalf("the value was not passed as one argument: %q", raw)
+	}
+}

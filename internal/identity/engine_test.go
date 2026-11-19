@@ -888,3 +888,128 @@ func TestTargetsListsEveryJudgedResourceWithItsNames(t *testing.T) {
 		t.Fatal("KindOfAction")
 	}
 }
+
+// ---- stacked SCPs and RCPs, and a session policy bound to a role (decision 0008) ----
+
+func kmsDecrypt(t *testing.T, g *graph.Graph, o Options) verdict.Finding {
+	t.Helper()
+	return find(t, evalWith(t, g, o), roleARN, "kms:Decrypt")
+}
+
+func TestStackedSCPsAreLayersAndEveryLayerCounts(t *testing.T) {
+	allowKMS := doc(`{"Sid":"A","Effect":"Allow","Action":"kms:*","Resource":"*"}`)
+	allowS3 := doc(`{"Sid":"B","Effect":"Allow","Action":"s3:*","Resource":"*"}`)
+	denyKMS := doc(`{"Sid":"D","Effect":"Deny","Action":"kms:Decrypt","Resource":"*"}`)
+	g := func() *graph.Graph { return keyAllowWorld() }
+
+	// One file: the evidence is unchanged, scp:<sid>.
+	one := kmsDecrypt(t, g(), Options{SCPs: []graph.RawPolicy{allowKMS}})
+	if one.Result != verdict.Allow || !containsEv(one, "scp:A") || containsEv(one, "scp:1:A") || containsEv(one, "scp:not-applied") {
+		t.Fatalf("%+v", one)
+	}
+	// Two layers that both allow: allowed, and each layer is named.
+	two := kmsDecrypt(t, g(), Options{SCPs: []graph.RawPolicy{allowKMS, allowKMS}})
+	if two.Result != verdict.Allow || !containsEv(two, "scp:1:A") || !containsEv(two, "scp:2:A") {
+		t.Fatalf("%+v", two)
+	}
+	// An allow-list layer that does not allow the action denies: allows intersect across layers.
+	missing := kmsDecrypt(t, g(), Options{SCPs: []graph.RawPolicy{allowKMS, allowS3}})
+	if missing.Result != verdict.Deny || !containsEv(missing, "scp:2:implicit-deny") {
+		t.Fatalf("%+v", missing)
+	}
+	// An explicit Deny in any layer denies, wherever it sits.
+	for name, layers := range map[string][]graph.RawPolicy{"first": {denyKMS, allowKMS}, "last": {allowKMS, denyKMS}} {
+		f := kmsDecrypt(t, g(), Options{SCPs: layers})
+		if f.Result != verdict.Deny || !containsEv(f, "scp:") || !containsEv(f, ":D") {
+			t.Errorf("deny in the %s layer: %+v", name, f)
+		}
+	}
+	// A layer of Denies only is a deny-list: it does not need an Allow.
+	if f := kmsDecrypt(t, g(), Options{SCPs: []graph.RawPolicy{allowKMS, doc(`{"Sid":"D","Effect":"Deny","Action":"s3:*","Resource":"*"}`)}}); f.Result != verdict.Allow {
+		t.Fatalf("%+v", f)
+	}
+	// g.SCP is the first layer and Options.SCPs the rest.
+	gg := g()
+	gg.SCP = allowKMS
+	if f := kmsDecrypt(t, gg, Options{SCPs: []graph.RawPolicy{allowS3}}); f.Result != verdict.Deny || !containsEv(f, "scp:2:implicit-deny") {
+		t.Fatalf("%+v", f)
+	}
+	// A layer that cannot be read is an error that names it.
+	if _, err := Evaluate(g(), Options{SCPs: []graph.RawPolicy{allowKMS, json.RawMessage(`{"Statement":[{"Effect":"Bad","Action":"*"}]}`)}}); err == nil || !strings.Contains(err.Error(), "scp 2") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStackedRCPsApplyToRolesAndToExternalPrincipals(t *testing.T) {
+	allowKMS := doc(`{"Sid":"A","Effect":"Allow","Principal":"*","Action":"kms:*","Resource":"*"}`)
+	denyOthers := doc(`{"Sid":"D","Effect":"Deny","Principal":"*","Action":"kms:Decrypt","Resource":"*","Condition":{"StringNotEquals":{"aws:PrincipalAccount":"1"}}}`)
+	allowS3 := doc(`{"Sid":"B","Effect":"Allow","Principal":"*","Action":"s3:*","Resource":"*"}`)
+	g := keyAllowWorld()
+	if f := kmsDecrypt(t, g, Options{RCPs: []graph.RawPolicy{allowKMS, allowKMS}}); f.Result != verdict.Allow || !containsEv(f, "rcp:1:A") || !containsEv(f, "rcp:2:A") {
+		t.Fatalf("%+v", f)
+	}
+	if f := kmsDecrypt(t, g, Options{ResourceControlPolicy: allowKMS, RCPs: []graph.RawPolicy{allowS3}}); f.Result != verdict.Deny || !containsEv(f, "rcp:2:implicit-deny") {
+		t.Fatalf("%+v", f)
+	}
+	// The role is in account 1, so a Deny for every other account does not apply to it.
+	if f := kmsDecrypt(t, g, Options{RCPs: []graph.RawPolicy{allowKMS, denyOthers}}); f.Result != verdict.Allow {
+		t.Fatalf("%+v", f)
+	}
+	// An external principal in the key policy is judged against every RCP layer.
+	ext := keyAllowWorld()
+	set := func(r *graph.Resource) {
+		r.Policy = doc(`{"Sid":"Partner","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::2:root"},"Action":"kms:Decrypt","Resource":"*"}`)
+	}
+	for i := range ext.Resources {
+		if ext.Resources[i].Type == graph.TypeKMSKey {
+			set(&ext.Resources[i])
+		}
+	}
+	const partner = "arn:aws:iam::2:root"
+	if f := find(t, evalWith(t, ext, Options{RCPs: []graph.RawPolicy{allowKMS, denyOthers}}), partner, "kms:Decrypt"); f.Result != verdict.Deny || !containsEv(f, "rcp:2:D") {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, evalWith(t, ext, Options{RCPs: []graph.RawPolicy{allowKMS, allowS3}}), partner, "kms:Decrypt"); f.Result != verdict.Deny || !containsEv(f, "rcp:2:implicit-deny") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestASessionPolicyBoundToARoleAppliesToThatRoleOnly(t *testing.T) {
+	denyKMS := doc(`{"Sid":"S","Effect":"Allow","Action":"s3:*","Resource":"*"}`) // an allow-list with no KMS
+	g := keyAllowWorld()
+	g.Resources = append(g.Resources,
+		graph.Resource{Address: "aws_iam_role.other", Type: graph.TypeIAMRole, Name: "other", ARN: "arn:aws:iam::1:role/other"},
+		graph.Resource{Address: "aws_iam_role_policy.other", Type: graph.TypeIAMPolicy, Role: "other", Policy: doc(`{"Sid":"Use","Effect":"Allow","Action":"kms:*","Resource":"*"}`)})
+	const other = "arn:aws:iam::1:role/other"
+	for name, role := range map[string]string{"by name": "r", "by ARN": roleARN} {
+		fs := evalWith(t, g, Options{SessionBindings: []SessionBinding{{Role: role, Policy: denyKMS}}})
+		bound := find(t, fs, roleARN, "kms:Decrypt")
+		if bound.Result != verdict.Deny || !containsEv(bound, "session:implicit-deny") || containsEv(bound, "session:not-applied") {
+			t.Errorf("%s, bound role: %+v", name, bound)
+		}
+		free := find(t, fs, other, "kms:Decrypt")
+		if free.Result != verdict.Allow || !containsEv(free, "session:not-applied") {
+			t.Errorf("%s, other role: %+v", name, free)
+		}
+	}
+	// A policy for every role still applies to every role.
+	fs := evalWith(t, g, Options{SessionPolicy: denyKMS})
+	for _, r := range []string{roleARN, other} {
+		if f := find(t, fs, r, "kms:Decrypt"); f.Result != verdict.Deny || !containsEv(f, "session:implicit-deny") {
+			t.Errorf("%s: %+v", r, f)
+		}
+	}
+	// A binding that cannot be read is an error.
+	if _, err := Evaluate(g, Options{SessionBindings: []SessionBinding{{Role: "r", Policy: json.RawMessage(`{"Statement":[{"Effect":"Bad","Action":"*"}]}`)}}}); err == nil || !strings.Contains(err.Error(), "session policy") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func containsEv(f verdict.Finding, sub string) bool {
+	for _, e := range f.Evidence {
+		if strings.Contains(e, sub) {
+			return true
+		}
+	}
+	return false
+}

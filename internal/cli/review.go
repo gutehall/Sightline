@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gutehall/Sightline/internal/graph"
@@ -29,9 +30,12 @@ const reviewUsage = `Usage: sightline review [flags] <plan>
 
 Flags:
   --template <file>    the template a change set applies (required with a change set)
-  --scp <file>         a local service control policy JSON file to apply
-  --session-policy <file>  a local session policy JSON file to apply
-  --rcp <file>         a local resource control policy JSON file to apply
+  --scp <file>         a local service control policy JSON file to apply. Repeat it to stack
+                       layers (root, OU, account): a Deny in any layer denies, and a layer with
+                       an Allow must also allow
+  --session-policy <file>  a local session policy JSON file to apply to every role, or
+                       <role>=<file> to apply it to one role, by name or ARN. Repeat it once per role
+  --rcp <file>         a local resource control policy JSON file to apply. Repeat it to stack layers
   --rules <file>       the architect rule file (required; an empty list is {"version":1,"rules":[]})
   --account-id <id>    fill AWS::AccountId for CloudFormation and CDK inputs
   --region <region>    fill AWS::Region for CloudFormation and CDK inputs
@@ -49,9 +53,16 @@ Exit codes:
 `
 
 type reviewArgs struct {
-	input, template, scp, sessionPolicy, rcp, rules, account, region string
-	live                                                             bool
+	input, template, rules, account, region string
+	scp, sessionPolicy, rcp                 multiFlag // each may repeat
+	live                                    bool
 }
+
+// multiFlag is a flag that can be given more than once. The values keep their command-line order.
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 // LiveAPI makes the API the live read talks to. It is nil in the default sightline build, which
 // has no AWS support and cannot make a call. The sightline-live build sets it.
@@ -62,9 +73,9 @@ func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&a.template, "template", "", "")
-	fs.StringVar(&a.scp, "scp", "", "")
-	fs.StringVar(&a.sessionPolicy, "session-policy", "", "")
-	fs.StringVar(&a.rcp, "rcp", "", "")
+	fs.Var(&a.scp, "scp", "")
+	fs.Var(&a.sessionPolicy, "session-policy", "")
+	fs.Var(&a.rcp, "rcp", "")
 	fs.StringVar(&a.rules, "rules", "", "")
 	fs.StringVar(&a.account, "account-id", "", "")
 	fs.StringVar(&a.region, "region", "", "")
@@ -117,33 +128,26 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if a.scp != "" {
-		scp, srep, err := loader.LoadSCP(a.scp)
-		if err != nil {
-			return fail(stderr, err)
-		}
-		g.SCP = scp
-		rep.Dropped = append(rep.Dropped, srep.Dropped...)
-	}
-
 	var opts identity.Options
 	for _, f := range []struct {
-		path string
-		load func(string) (graph.RawPolicy, *loader.Report, error)
-		dst  *graph.RawPolicy
+		paths []string
+		load  func(string) (graph.RawPolicy, *loader.Report, error)
+		dst   *[]graph.RawPolicy
 	}{
-		{a.sessionPolicy, loader.LoadSessionPolicy, &opts.SessionPolicy},
-		{a.rcp, loader.LoadResourceControlPolicy, &opts.ResourceControlPolicy},
+		{a.scp, loader.LoadSCP, &opts.SCPs},
+		{a.rcp, loader.LoadResourceControlPolicy, &opts.RCPs},
 	} {
-		if f.path == "" {
-			continue
+		for _, path := range f.paths {
+			raw, frep, err := f.load(path)
+			if err != nil {
+				return fail(stderr, err)
+			}
+			*f.dst = append(*f.dst, raw)
+			rep.Dropped = append(rep.Dropped, frep.Dropped...)
 		}
-		raw, frep, err := f.load(f.path)
-		if err != nil {
-			return fail(stderr, err)
-		}
-		*f.dst = raw
-		rep.Dropped = append(rep.Dropped, frep.Dropped...)
+	}
+	if err := loadSessionPolicies(a.sessionPolicy, g, &opts, rep); err != nil {
+		return fail(stderr, err)
 	}
 
 	if a.live {
@@ -186,6 +190,56 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 
 // fail prints an input error and returns the usage/input exit code. Error text never carries a
 // secret-shaped value: the loaders do not put one in an error.
+// loadSessionPolicies reads the --session-policy values. A bare file applies to every role. A
+// <role>=<file> binding applies to that role (decision 0008). A bare file beside a binding, two files
+// for one role, and a role that is not in the graph are invalid input: a silent skip would hide a typo.
+func loadSessionPolicies(values []string, g *graph.Graph, opts *identity.Options, rep *loader.Report) error {
+	roles := map[string]string{} // a role's name or ARN -> one key for the role
+	for _, r := range g.Resources {
+		if r.Type == graph.TypeIAMRole && r.Change != "delete" {
+			key := r.Address
+			for _, k := range []string{r.Name, r.ARN} {
+				if k != "" {
+					roles[k] = key
+				}
+			}
+		}
+	}
+	bare := 0
+	bound := map[string]bool{}
+	for _, v := range values {
+		role, path := "", v
+		if i := strings.Index(v, "="); i > 0 {
+			if _, err := os.Stat(v); err != nil { // a file whose own name has an "=" is a bare file
+				role, path = v[:i], v[i+1:]
+			}
+		}
+		raw, frep, err := loader.LoadSessionPolicy(path)
+		if err != nil {
+			return err
+		}
+		rep.Dropped = append(rep.Dropped, frep.Dropped...)
+		if role == "" {
+			bare++
+			opts.SessionPolicy = raw
+			continue
+		}
+		key, known := roles[role]
+		if !known {
+			return fmt.Errorf("%w: --session-policy names a role that is not in the plan", loader.ErrInvalidPlan)
+		}
+		if bound[key] {
+			return fmt.Errorf("%w: --session-policy is given twice for one role", loader.ErrInvalidPlan)
+		}
+		bound[key] = true
+		opts.SessionBindings = append(opts.SessionBindings, identity.SessionBinding{Role: role, Policy: raw})
+	}
+	if bare > 1 || (bare == 1 && len(bound) > 0) {
+		return fmt.Errorf("%w: --session-policy <file> applies to every role, so it cannot be given twice or beside a <role>=<file> binding", loader.ErrInvalidPlan)
+	}
+	return nil
+}
+
 func fail(stderr io.Writer, err error) int {
 	var pe *os.PathError
 	switch {

@@ -13,15 +13,15 @@ inputs:
     description: Path to the architect rule file, in the checked-out repository.
     required: true
   scp:
-    description: Path to a local service control policy JSON file to apply. Optional.
+    description: Path to a local service control policy JSON file to apply. Optional. Give several paths, one per line, to stack layers (root, OU, account); a Deny in any layer denies, and a layer with an Allow must also allow.
     required: false
     default: ""
   session-policy:
-    description: Path to a local session policy JSON file to apply, in the checked-out repository. Optional. Without it the findings say the session policy was not applied.
+    description: Path to a local session policy JSON file to apply to every role, in the checked-out repository, or role=path to apply it to one role (a name or an ARN). Give one value per line, once per role. Optional. Without it the findings say the session policy was not applied.
     required: false
     default: ""
   rcp:
-    description: Path to a local resource control policy JSON file to apply, in the checked-out repository. Optional. Without it the findings say the resource control policy was not applied.
+    description: Path to a local resource control policy JSON file to apply, in the checked-out repository. Optional. Give several paths, one per line, to stack layers. Without it the findings say the resource control policy was not applied.
     required: false
     default: ""
   template:
@@ -122,9 +122,16 @@ runs:
         cmd=sightline
         args=(review "$SIGHTLINE_PLAN" --rules "$SIGHTLINE_RULES")
         if [ "$SIGHTLINE_LIVE" = "true" ]; then cmd=sightline-live; args+=(--live); fi
-        [ -n "$SIGHTLINE_SCP" ] && args+=(--scp "$SIGHTLINE_SCP")
-        [ -n "${SIGHTLINE_SESSION_POLICY:-}" ] && args+=(--session-policy "$SIGHTLINE_SESSION_POLICY")
-        [ -n "${SIGHTLINE_RCP:-}" ] && args+=(--rcp "$SIGHTLINE_RCP")
+        # Each of these inputs takes one value per line. Every line becomes one flag, in order.
+        add_each() {
+          local flag="$1" line
+          while IFS= read -r line || [ -n "$line" ]; do
+            [ -n "$line" ] && args+=("$flag" "$line")
+          done <<< "$2"
+        }
+        add_each --scp "$SIGHTLINE_SCP"
+        add_each --session-policy "${SIGHTLINE_SESSION_POLICY:-}"
+        add_each --rcp "${SIGHTLINE_RCP:-}"
         [ -n "$SIGHTLINE_TEMPLATE" ] && args+=(--template "$SIGHTLINE_TEMPLATE")
         [ -n "$SIGHTLINE_ACCOUNT_ID" ] && args+=(--account-id "$SIGHTLINE_ACCOUNT_ID")
         [ -n "$SIGHTLINE_REGION" ] && args+=(--region "$SIGHTLINE_REGION")
