@@ -128,8 +128,11 @@ func (ix *index) evalInterfaceEndpoint(s, ep graph.Resource) (policy.Match, []st
 	}
 
 	// Its policy.
-	if full, why := endpointPolicy(ep); !full {
-		undecided = append(undecided, "unknown:"+strings.Replace(why, "gateway endpoint", "interface endpoint", 1))
+	switch m, why := endpointPolicy(ep); m {
+	case policy.No:
+		return policy.No, append(ev, "blocked:interface "+why)
+	case policy.Maybe:
+		undecided = append(undecided, "unknown:interface "+why)
 	}
 
 	// Its security groups: allow TCP 443 from the subnet's CIDR.

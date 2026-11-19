@@ -177,6 +177,15 @@ func TestEndpointPolicies(t *testing.T) {
 		"has a deny":  {deny, verdict.Unknown},
 		"conditional": {cond, verdict.Unknown},
 		"unreadable":  {`{"Statement":[{"Effect":"Bad","Action":"*"}]}`, verdict.Unknown},
+
+		"deny covers every action":          {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*"}]}`, verdict.Unreachable},
+		"deny with a proved condition":      {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","Condition":{"StringEquals":{"aws:SourceVpce":"vpce-s3"}}}]}`, verdict.Unreachable},
+		"deny whose condition is false":     {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","Condition":{"StringNotEquals":{"aws:SourceVpce":"vpce-s3"}}}]}`, verdict.Reachable},
+		"deny with an undecided condition":  {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"*","Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-1"}}}]}`, verdict.Unknown},
+		"allow with a proved condition":     {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*","Condition":{"StringEquals":{"aws:SourceVpce":"vpce-s3","aws:RequestedRegion":"eu-north-1"}}}]}`, verdict.Reachable},
+		"allow with a false condition":      {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"*","Condition":{"StringEquals":{"aws:SourceVpce":"vpce-other"}}}]}`, verdict.Unknown},
+		"allow to a named principal":        {`{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::1:role/r"},"Action":"*","Resource":"*"}]}`, verdict.Unknown},
+		"allow that covers only one bucket": {`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"*","Resource":"arn:aws:s3:::b/*"}]}`, verdict.Unknown},
 	} {
 		g := net(subnet("s", "s-1", "rt"), table("rt", "rt"),
 			endpoint("ep", "vpce-s3", "com.amazonaws.eu-north-1.s3", c.policy),
@@ -794,7 +803,7 @@ func TestInterfaceEndpointEveryBreak(t *testing.T) {
 			set(g, "ep", func(r *graph.Resource) {
 				r.Policy = json.RawMessage(`{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}`)
 			})
-		}, verdict.Unknown, "interface endpoint policy is not evaluated"},
+		}, verdict.Unknown, "interface endpoint policy does not allow every S3 action"},
 		"no security group named":       {func(g *graph.Graph) { set(g, "ep", func(r *graph.Resource) { r.SecurityGroups = nil }) }, verdict.Unknown, "the VPC default applies"},
 		"security group not in plan":    {func(g *graph.Graph) { drop(g, "sg") }, verdict.Unknown, "security group sg-1 is not in the plan"},
 		"subnet CIDR not in plan":       {func(g *graph.Graph) { set(g, "app", func(r *graph.Resource) { r.CIDRBlock = "" }) }, verdict.Unknown, "the subnet's CIDR is not in the plan"},

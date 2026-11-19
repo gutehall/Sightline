@@ -195,9 +195,11 @@ func (ix *index) reachBase(s graph.Resource) (string, []string) {
 			continue // an endpoint for another service
 		}
 		hops = append(hops, "route:"+r.Address)
-		switch full, why := endpointPolicy(ep); {
-		case !full:
-			return verdict.Unknown, append(hops, "gateway-endpoint:"+ep.Address, "unknown:"+why)
+		switch m, why := endpointPolicy(ep); m {
+		case policy.No:
+			return verdict.Unreachable, append(hops, "gateway-endpoint:"+ep.Address, "blocked:gateway "+why)
+		case policy.Maybe:
+			return verdict.Unknown, append(hops, "gateway-endpoint:"+ep.Address, "unknown:gateway "+why)
 		}
 		return verdict.Reachable, append(hops, "gateway-endpoint:"+ep.Address)
 	}
@@ -357,31 +359,68 @@ func unmodeledACLs(g *graph.Graph) []string {
 	return out
 }
 
-// endpointPolicy reports whether the endpoint's policy is the default full access. A custom
-// policy is not evaluated in v1, so the path through it is unknown.
-func endpointPolicy(ep graph.Resource) (full bool, why string) {
+// endpointActions are the S3 actions a path to S3 proves, judged against every object and bucket.
+var endpointActions = []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"}
+
+// endpointPolicy judges an endpoint's policy for the S3 actions the path proves, with the policy
+// engine. Yes means every action is allowed, No means a Deny covers every action, and Maybe means the
+// policy allows only some of them, denies only some, or has a Condition or Principal that the graph
+// cannot decide. An endpoint with no policy has the default full access.
+//
+// The endpoint's own id and VPC are known to the graph, so a Condition on aws:SourceVpce or
+// aws:SourceVpc is decided from them. The principal is any caller, so the principal's account is not known.
+func endpointPolicy(ep graph.Resource) (policy.Match, string) {
 	if len(ep.Policy) == 0 {
-		return true, ""
+		return policy.Yes, ""
 	}
 	sts, err := policy.Parse(ep.Policy, ep.Address)
 	if err != nil {
-		return false, "gateway endpoint policy could not be read"
+		return policy.Maybe, "endpoint policy could not be read"
 	}
-	allowAll := false
-	for _, s := range sts {
-		switch {
-		case s.Effect == "Deny" || s.HasCondition || s.NotPrincipal:
-			return false, "gateway endpoint policy is not evaluated"
-		case s.Action("s3:GetObject") == policy.Yes && s.Action("s3:PutObject") == policy.Yes &&
-			s.Action("s3:DeleteObject") == policy.Yes && s.Action("s3:ListBucket") == policy.Yes &&
-			s.Resource("arn:aws:s3:::*") == policy.Yes && (s.AnyPrincipal || containsStar(s.AWS)):
-			allowAll = true
+	f := policy.Facts{SourceVpce: ep.ID, SourceVpc: ep.VPCID}
+	if p := strings.Split(ep.Service, "."); len(p) == 4 && p[0] == "com" && p[1] == "amazonaws" && !strings.Contains(p[2], "$") {
+		f.RequestedRegion = p[2]
+	}
+	const all = "arn:aws:s3:::*"
+	allowed, denied, deniedSome := 0, 0, false
+	undecided := false
+	for _, act := range endpointActions {
+		allow, deny := false, false
+		for _, s := range sts {
+			pm := policy.Maybe
+			if (s.AnyPrincipal || containsStar(s.AWS)) && !s.NotPrincipal {
+				pm = policy.Yes
+			}
+			m := s.AppliesWith(f, s.Action(act), s.Resource(all), pm)
+			switch {
+			case s.Effect == "Deny" && m == policy.Yes:
+				deny = true
+			case s.Effect == "Deny" && m == policy.Maybe:
+				deniedSome = true
+			case s.Effect == "Allow" && m == policy.Yes:
+				allow = true
+			case s.Effect == "Allow" && m == policy.Maybe:
+				undecided = true
+			}
+		}
+		if deny {
+			denied++
+		}
+		if allow {
+			allowed++
 		}
 	}
-	if !allowAll {
-		return false, "gateway endpoint policy is not evaluated"
+	switch {
+	case denied == len(endpointActions):
+		return policy.No, "endpoint policy denies the S3 actions"
+	case denied > 0 || deniedSome:
+		return policy.Maybe, "endpoint policy has a Deny that covers only some of the S3 actions or that cannot be decided"
+	case allowed == len(endpointActions):
+		return policy.Yes, ""
+	case undecided:
+		return policy.Maybe, "endpoint policy has a Condition or Principal that cannot be decided offline"
 	}
-	return true, ""
+	return policy.Maybe, "endpoint policy does not allow every S3 action the path needs"
 }
 
 func containsStar(l []string) bool {
