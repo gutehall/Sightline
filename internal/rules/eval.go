@@ -175,23 +175,40 @@ func (e *evaluator) regions(r Rule) []verdict.Finding {
 	return []verdict.Finding{ruleFinding(r, "plan", KindAllowedRegions, resource, verdict.Allow, "all regions in the plan are allowed")}
 }
 
-// ---- no_public_path: one finding per matching bucket ----
+// ---- no_public_path: one finding per matching resource ----
 
-// noPublicPath: a bucket has a public path when a subnet has a route to an internet gateway and
-// some principal is allowed to use the bucket. Such a bucket denies. If no subnet has such a route,
-// or every principal is proved denied, there is no public path. A principal the review could not
-// decide makes the result unknown.
+// noPublicPath: a resource has a public path when a subnet has a route to an internet gateway and
+// some principal is allowed to use the resource. Such a resource denies. If no subnet has such a
+// route, or every principal is proved denied, there is no public path. A principal the review could
+// not decide makes the result unknown.
+//
+// The rule names a bucket with `bucket`, and a key, secret, or table with `resource`. A key matches
+// by its alias or its id.
 func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
 	internet := path.InternetFacing(e.g)
+	type subject struct{ ref, what string }
+	var subjects []subject
+	if r.Bucket != "" {
+		for _, b := range e.matching(r.Bucket) {
+			subjects = append(subjects, subject{b.arn, "bucket"})
+		}
+	}
+	if r.Resource != "" {
+		for _, t := range identity.Targets(e.g) {
+			if t.Kind != identity.KindBucket && matchesAny(r.Resource, t.Names) {
+				subjects = append(subjects, subject{t.Ref, t.Kind})
+			}
+		}
+	}
 	var out []verdict.Finding
-	for _, b := range e.matching(r.Bucket) {
+	for _, b := range subjects {
 		if len(internet) == 0 {
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Allow, "no subnet has a route to an internet gateway"))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Allow, "no subnet has a route to an internet gateway"))
 			continue
 		}
 		var allows, unknowns []string
 		for _, f := range e.findings {
-			if f.Kind != verdict.KindIdentity || f.Resource != b.arn {
+			if f.Kind != verdict.KindIdentity || f.Resource != b.ref {
 				continue
 			}
 			switch f.Result {
@@ -207,11 +224,11 @@ func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
 		}
 		switch {
 		case len(allows) > 0:
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Deny, append(routes, allows...)...))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Deny, append(routes, allows...)...))
 		case len(unknowns) > 0:
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Unknown, append(routes, unknowns...)...))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Unknown, append(routes, unknowns...)...))
 		default:
-			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.arn, verdict.Allow, append(routes, "no principal is allowed to use the bucket")...))
+			out = append(out, ruleFinding(r, "internet", KindNoPublicPath, b.ref, verdict.Allow, append(routes, "no principal is allowed to use the "+b.what)...))
 		}
 	}
 	return out

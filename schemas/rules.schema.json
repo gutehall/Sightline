@@ -79,8 +79,7 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "kind",
-        "bucket"
+        "kind"
       ],
       "properties": {
         "id": {
@@ -91,8 +90,24 @@
         },
         "bucket": {
           "$ref": "#/$defs/pattern"
+        },
+        "resource": {
+          "$ref": "#/$defs/pattern"
         }
-      }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "bucket"
+          ]
+        },
+        {
+          "required": [
+            "resource"
+          ]
+        }
+      ],
+      "description": "Names the resource with bucket (S3) or resource (a key, secret, or table name pattern)."
     },
     "requirePath": {
       "description": "Every matching subnet must be proved to reach the service. Unreachable and unknown both fail.",

@@ -675,3 +675,44 @@ func TestARuleFileMayRequireAPath(t *testing.T) {
 		}
 	}
 }
+
+func TestNoPublicPathCanNameAKeyASecretOrATable(t *testing.T) {
+	const key = "arn:aws:kms:eu-north-1:1:key/k-1"
+	internet := func(g *graph.Graph) *graph.Graph {
+		g.Resources = append(g.Resources,
+			graph.Resource{Address: "aws_subnet.pub", Type: graph.TypeSubnet, ID: "s-pub", RouteTable: "rt"},
+			graph.Resource{Address: "aws_route_table.pub", Type: graph.TypeRouteTable, ID: "rt"},
+			graph.Resource{Address: "aws_route.igw", Type: graph.TypeRoute, RouteTable: "rt", Destination: "0.0.0.0/0", TargetKind: graph.TargetInternetGateway, Target: "igw-1"})
+		return g
+	}
+	idf := func(result string) []verdict.Finding {
+		return []verdict.Finding{{ID: "identity:r:kms:Decrypt:k-1", Kind: verdict.KindIdentity, Subject: "r", Action: "kms:Decrypt", Resource: key, Result: result, Evidence: []string{"x"}}}
+	}
+	rs := []Rule{{ID: "np", Kind: KindNoPublicPath, Resource: "alias/app"}}
+	for name, c := range map[string]struct {
+		g    *graph.Graph
+		in   []verdict.Finding
+		want string
+	}{
+		"an internet route and an allowed principal": {internet(dataGraph("")), idf(verdict.Allow), verdict.Deny},
+		"an internet route and an undecided one":     {internet(dataGraph("")), idf(verdict.Unknown), verdict.Unknown},
+		"an internet route and no principal allowed": {internet(dataGraph("")), idf(verdict.Deny), verdict.Allow},
+		"no internet route":                          {dataGraph(""), idf(verdict.Allow), verdict.Allow},
+	} {
+		fs := Apply(rs, c.g, c.in)
+		if len(fs) != 1 || fs[0].Result != c.want || fs[0].Resource != key {
+			t.Errorf("%s: %+v, want %s", name, fs, c.want)
+		}
+	}
+	// The bucket form is unchanged.
+	fs := Apply([]Rule{{ID: "np", Kind: KindNoPublicPath, Bucket: "b"}}, dataGraph(""), nil)
+	if len(fs) != 1 || fs[0].Resource != "arn:aws:s3:::b" {
+		t.Fatalf("%+v", fs)
+	}
+	if _, err := Parse([]byte(`{"version":1,"rules":[{"id":"np","kind":"no_public_path"}]}`)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a rule that names nothing must be invalid: %v", err)
+	}
+	if rs, err := Parse([]byte(`{"version":1,"rules":[{"id":"np","kind":"no_public_path","resource":"alias/app"}]}`)); err != nil || rs[0].Resource != "alias/app" {
+		t.Fatalf("%+v %v", rs, err)
+	}
+}
