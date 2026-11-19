@@ -205,8 +205,15 @@ func (ix *index) allowsHTTPSFrom(rules []graph.SGRule, subnet netip.Prefix) (pol
 			continue
 		}
 		for _, c := range r.CIDRBlocks {
-			if p, err := netip.ParsePrefix(c); err == nil && p.Contains(subnet.Addr()) && p.Bits() <= subnet.Bits() {
+			p, err := netip.ParsePrefix(c)
+			if err != nil {
+				continue
+			}
+			switch {
+			case p.Contains(subnet.Addr()) && p.Bits() <= subnet.Bits():
 				return policy.Yes, "ingress TCP 443 from " + c
+			case p.Overlaps(subnet):
+				best, why = policy.Maybe, "ingress TCP 443 from "+c+", which covers only part of the subnet"
 			}
 		}
 		for _, id := range r.PrefixLists {

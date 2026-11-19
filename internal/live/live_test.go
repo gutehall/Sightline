@@ -58,6 +58,17 @@ func (f *fake) RouteTableFor(_ context.Context, subnetID, vpcID string) (RouteTa
 	return rt, nil
 }
 
+func (f *fake) RouteTableByID(_ context.Context, id string) (RouteTable, error) {
+	if err := f.rec("RouteTableByID %s", id); err != nil {
+		return RouteTable{}, err
+	}
+	rt, ok := f.tables[id]
+	if !ok {
+		return RouteTable{}, ErrNotFound
+	}
+	return rt, nil
+}
+
 func (f *fake) Subnet(_ context.Context, id string) (SubnetInfo, error) {
 	if err := f.rec("Subnet %s", id); err != nil {
 		return SubnetInfo{}, err
@@ -482,7 +493,7 @@ func TestTheLiveReadAddsAndNeverChangesWhatThePlanStates(t *testing.T) {
 // ---- read-only ----
 
 func TestTheAPIHasOnlyReadMethods(t *testing.T) {
-	want := []string{"InternetGateway", "KeyPolicy", "ManagedPolicy", "NATGateway", "NetworkACLFor", "PrefixList", "RouteTableFor", "SecurityGroup", "Subnet", "VPCEndpoint"}
+	want := []string{"InternetGateway", "KeyPolicy", "ManagedPolicy", "NATGateway", "NetworkACLFor", "PrefixList", "RouteTableByID", "RouteTableFor", "SecurityGroup", "Subnet", "VPCEndpoint"}
 	typ := reflect.TypeOf((*API)(nil)).Elem()
 	var got []string
 	for i := 0; i < typ.NumMethod(); i++ {
@@ -638,4 +649,49 @@ func containsString(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestMainRouteTableIsCachedAcrossMultipleCreatedSubnetsInSameVPC(t *testing.T) {
+	g := &graph.Graph{Version: 1, Resources: []graph.Resource{
+		{Address: "aws_subnet.a", Type: graph.TypeSubnet, VPCID: vpc, CIDRBlock: "10.0.1.0/24", Change: "create"},
+		{Address: "aws_subnet.b", Type: graph.TypeSubnet, VPCID: vpc, CIDRBlock: "10.0.2.0/24", Change: "create"},
+	}}
+	api := &fake{
+		tables: map[string]RouteTable{"/" + vpc: {ID: rtbMain, VPCID: vpc, Routes: []Route{{Destination: "pl-1", TargetKind: graph.TargetGatewayEndpoint, Target: vpce}}}},
+		eps:    map[string]EndpointInfo{vpce: {ID: vpce, VPCID: vpc, Type: "Gateway", Service: "com.amazonaws.eu-north-1.s3"}},
+	}
+	Enrich(context.Background(), g, api)
+	if g.Resources[0].RouteTable != rtbMain || g.Resources[1].RouteTable != rtbMain {
+		t.Fatalf("expected both subnets to get %s, got %q and %q", rtbMain, g.Resources[0].RouteTable, g.Resources[1].RouteTable)
+	}
+	rtCalls := 0
+	for _, c := range api.calls {
+		if strings.HasPrefix(c, "RouteTableFor ") {
+			rtCalls++
+		}
+	}
+	if rtCalls != 1 {
+		t.Fatalf("expected 1 RouteTableFor call for same VPC main route table, got %d (%v)", rtCalls, api.calls)
+	}
+	for _, f := range path.EvaluateS3Reach(g) {
+		if f.Result != verdict.Reachable {
+			t.Fatalf("subnet %s should be reachable: %+v", f.Subject, f)
+		}
+	}
+}
+
+func TestReferencedExistingRouteTableNotInPlanIsFetchedByID(t *testing.T) {
+	g := routeWorld("create", "")
+	g.Resources[0].RouteTable = rtbMain
+	api := &fake{
+		tables: map[string]RouteTable{rtbMain: {ID: rtbMain, VPCID: vpc, Routes: []Route{{Destination: "pl-1", TargetKind: graph.TargetGatewayEndpoint, Target: vpce}}}},
+		eps:    map[string]EndpointInfo{vpce: {ID: vpce, VPCID: vpc, Type: "Gateway", Service: "com.amazonaws.eu-north-1.s3"}},
+	}
+	Enrich(context.Background(), g, api)
+	if !containsString(api.calls, "RouteTableByID "+rtbMain) {
+		t.Fatalf("expected RouteTableByID call, got %v", api.calls)
+	}
+	if f := reach(t, g); f.Result != verdict.Reachable {
+		t.Fatalf("expected reachable after RouteTableByID, got %+v", f)
+	}
 }

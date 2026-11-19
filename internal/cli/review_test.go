@@ -720,6 +720,11 @@ func (f *liveFake) RouteTableFor(_ context.Context, subnetID, vpcID string) (liv
 	return live.RouteTable{ID: "rtb-0123456789abcdef0", VPCID: vpcID, Routes: []live.Route{{Destination: "pl-6ea54007", TargetKind: graph.TargetGatewayEndpoint, Target: "vpce-0123456789abcdef0"}}}, nil
 }
 
+func (f *liveFake) RouteTableByID(_ context.Context, id string) (live.RouteTable, error) {
+	f.calls = append(f.calls, "RouteTableByID "+id)
+	return live.RouteTable{ID: id, VPCID: "vpc-0123456789abcdef0", Routes: []live.Route{{Destination: "pl-6ea54007", TargetKind: graph.TargetGatewayEndpoint, Target: "vpce-0123456789abcdef0"}}}, nil
+}
+
 func (f *liveFake) Subnet(context.Context, string) (live.SubnetInfo, error) {
 	return live.SubnetInfo{}, live.ErrNotFound
 }
@@ -858,5 +863,66 @@ func TestTheOfflineFixturesGiveTheSameVerdictWithTheFlagUnsetWhateverBuildRunsTh
 	withLive(t, func(context.Context, string) (live.API, error) { called = true; return &liveFake{}, nil })
 	if got := run(); got != base || called {
 		t.Fatalf("the live build changed an offline verdict or called out (called=%v)", called)
+	}
+}
+
+func TestReviewFormatsAndOnlyRulesFlag(t *testing.T) {
+	// --format summary on failing fixture
+	code, out, _ := run("review", fx("failing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--format", "summary")
+	if code != ExitFail || !strings.Contains(out, "Rules:") || !strings.Contains(out, "FAIL ") {
+		t.Fatalf("summary: exit %d out=%q", code, out)
+	}
+	// --format sarif on failing fixture
+	code, out, _ = run("review", fx("failing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--format", "sarif")
+	if code != ExitFail {
+		t.Fatalf("sarif: exit %d", code)
+	}
+	var log sarifLog
+	if err := json.Unmarshal([]byte(out), &log); err != nil {
+		t.Fatalf("sarif json: %v\n%s", err, out)
+	}
+	if log.Version != "2.1.0" || len(log.Runs) != 1 || log.Runs[0].Tool.Driver.Name != "Sightline" || len(log.Runs[0].Results) == 0 {
+		t.Fatalf("sarif payload = %+v", log)
+	}
+	// --only-rules on json
+	code, out, _ = run("review", fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--only-rules")
+	if code != ExitOK {
+		t.Fatalf("only-rules: exit %d", code)
+	}
+	var v verdict.Verdict
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Findings) == 0 {
+		t.Fatal("expected rule findings")
+	}
+	for _, f := range v.Findings {
+		if f.Kind != verdict.KindRule {
+			t.Fatalf("expected only rule findings, got %+v", f)
+		}
+	}
+	// --format html on failing fixture
+	code, out, _ = run("review", fx("failing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--format", "html")
+	if code != ExitFail || !strings.Contains(out, "<!DOCTYPE html>") || !strings.Contains(out, "@media print") || !strings.Contains(out, ">FAIL<") || !strings.Contains(out, "Rule Verdicts") {
+		t.Fatalf("html failing: exit %d out=%q", code, out)
+	}
+	// --format html with --only-rules omits identity and path sections
+	code, out, _ = run("review", fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--format", "html", "--only-rules")
+	if code != ExitOK || !strings.Contains(out, ">PASS<") || strings.Contains(out, "Identity Findings (") || strings.Contains(out, "Path Findings (") {
+		t.Fatalf("html passing only-rules: exit %d", code)
+	}
+	// HTML output escapes untrusted strings from findings
+	var buf strings.Builder
+	if err := writeHTML(&buf, "<script>alert(1)</script>", verdict.New([]verdict.Finding{{
+		ID: "rule:r:x", Kind: verdict.KindRule, RuleID: "r", Subject: "<b>s</b>", Action: "a", Resource: "res", Result: verdict.Deny, Evidence: []string{"<img src=x onerror=1>"},
+	}})); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "<script>") || strings.Contains(buf.String(), "<img ") {
+		t.Fatalf("HTML report did not escape untrusted content:\n%s", buf.String())
+	}
+	// Invalid format exits 2
+	if code, _, errout := run("review", fx("passing", "plan.json"), "--rules", fx("rules", "architect.yaml"), "--format", "xml"); code != ExitUsage || !strings.Contains(errout, "unsupported --format") {
+		t.Fatalf("bad format: exit %d stderr=%q", code, errout)
 	}
 }

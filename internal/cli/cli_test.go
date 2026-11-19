@@ -44,3 +44,28 @@ func TestUnknownCommandAndNoArgsExitTwo(t *testing.T) {
 		t.Fatalf("no args: exit %d, want 2", code)
 	}
 }
+
+func TestVersionCommandAndFlags(t *testing.T) {
+	old := Version
+	Version = "v1.2.3-test"
+	defer func() { Version = old }()
+	for _, arg := range []string{"version", "--version", "-v"} {
+		code, out, errout := run(arg)
+		if code != 0 || strings.TrimSpace(out) != "v1.2.3-test" || errout != "" {
+			t.Errorf("%s: exit %d stdout %q stderr %q", arg, code, out, errout)
+		}
+	}
+}
+
+func TestValidateCommand(t *testing.T) {
+	code, out, errout := run("validate", "--rules", fx("rules", "architect.yaml"))
+	if code != ExitOK || !strings.Contains(out, "valid:") || errout != "" {
+		t.Fatalf("valid rules: exit %d out=%q err=%q", code, out, errout)
+	}
+	if code, _, _ := run("validate"); code != ExitUsage {
+		t.Fatalf("missing --rules: exit %d, want %d", code, ExitUsage)
+	}
+	if code, _, _ := run("validate", "--rules", "does-not-exist.yaml"); code != ExitUsage {
+		t.Fatalf("missing file: exit %d, want %d", code, ExitUsage)
+	}
+}

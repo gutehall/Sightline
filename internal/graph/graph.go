@@ -1,7 +1,10 @@
 // Package graph is the normalized resource graph. It mirrors schemas/graph.schema.json.
 package graph
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Version is the graph schema version.
 const Version = 1
@@ -153,4 +156,31 @@ type Resource struct {
 	SecurityGroup string   `json:"security_group,omitempty"`
 	Rule          *SGRule  `json:"rule,omitempty"`
 	Rules         []SGRule `json:"rules,omitempty"`
+}
+
+// FirstNonEmpty returns the first non-empty string in vs, or "".
+func FirstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// CanonProtocol normalizes network protocol numbers and names (for example "6" -> "tcp", "all" -> "-1").
+func CanonProtocol(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "6", "tcp":
+		return "tcp"
+	case "17", "udp":
+		return "udp"
+	case "1", "icmp":
+		return "icmp"
+	case "58", "icmpv6":
+		return "icmpv6"
+	case "-1", "all":
+		return "-1"
+	}
+	return strings.ToLower(strings.TrimSpace(p))
 }

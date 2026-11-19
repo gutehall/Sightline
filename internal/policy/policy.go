@@ -9,6 +9,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -214,15 +215,17 @@ func hasPlaceholder(s string) bool { return strings.Contains(s, "${") }
 func (s Statement) Action(action string) Match {
 	a := strings.ToLower(action)
 	any := func(ps []string) Match {
+		best := No
 		for _, p := range ps {
 			if hasPlaceholder(p) {
-				return Maybe
+				best = Maybe
+				continue
 			}
 			if Glob(strings.ToLower(p), a) {
 				return Yes
 			}
 		}
-		return No
+		return best
 	}
 	if len(s.Actions) > 0 {
 		return any(s.Actions)
@@ -304,12 +307,32 @@ func literalPrefix(s string) string {
 	return s
 }
 
+var bareAccount = regexp.MustCompile(`^[0-9]{12}$`)
+
 // AccountOf returns the account id of an IAM ARN, or "".
 func AccountOf(arn string) string {
 	if p := strings.Split(arn, ":"); len(p) >= 5 && p[0] == "arn" && p[2] == "iam" {
 		return p[4]
 	}
 	return ""
+}
+
+// AccountOfPrincipal returns the 12-digit AWS account id named by a principal (bare account id or IAM ARN), or "".
+func AccountOfPrincipal(p string) string {
+	if bareAccount.MatchString(p) {
+		return p
+	}
+	return AccountOf(p)
+}
+
+// ContainsStar reports whether l contains the wildcard "*".
+func ContainsStar(l []string) bool {
+	for _, s := range l {
+		if s == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 // Principal reports whether the statement's Principal covers the principal with this ARN.
@@ -423,11 +446,12 @@ func (c Condition) match(f Facts) Match {
 	return No
 }
 
-// Condition decides the statement's Condition block from the facts. It is decided only when every
-// key is in the closed set (aws:PrincipalAccount, aws:SourceAccount, aws:RequestedRegion,
-// aws:SourceVpc, aws:SourceVpce), every operator is StringEquals, StringNotEquals or
-// ForAnyValue:StringEquals, and the graph holds the fact. One undecided key leaves the whole
-// condition Maybe. A statement with no Condition is Yes.
+// Condition decides the statement's Condition block from the facts using three-valued AND semantics
+// (matching All). Every condition entry is evaluated against the closed set of facts
+// (aws:PrincipalAccount, aws:SourceAccount, aws:RequestedRegion, aws:SourceVpc, aws:SourceVpce) and
+// supported operators (StringEquals, StringNotEquals, ForAnyValue:StringEquals). A proved-false key
+// makes the whole condition No even if another key is undecided; otherwise one undecided key leaves
+// the condition Maybe. A statement with no Condition is Yes.
 func (s Statement) Condition(f Facts) Match {
 	if !s.HasCondition {
 		return Yes
@@ -438,10 +462,10 @@ func (s Statement) Condition(f Facts) Match {
 	out := Yes
 	for _, c := range s.Conds {
 		switch c.match(f) {
-		case Maybe:
-			return Maybe
 		case No:
-			out = No
+			return No
+		case Maybe:
+			out = Maybe
 		}
 	}
 	return out

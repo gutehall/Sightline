@@ -32,11 +32,11 @@ jobs:
           mkdir dist
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             os="${target%/*}"; arch="${target#*/}"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o dist/sightline ./cmd/sightline
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/gutehall/Sightline/internal/cli.Version=${TAG}" -o dist/sightline ./cmd/sightline
             tar -czf "dist/sightline_${TAG}_${os}_${arch}.tar.gz" -C dist sightline
             rm dist/sightline
             # The live build is a separate module and a separate asset: the default binary never links the AWS SDK.
-            (cd live && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o ../dist/sightline-live ./cmd/sightline-live)
+            (cd live && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/gutehall/Sightline/internal/cli.Version=${TAG}" -o ../dist/sightline-live ./cmd/sightline-live)
             tar -czf "dist/sightline-live_${TAG}_${os}_${arch}.tar.gz" -C dist sightline-live
             rm dist/sightline-live
           done

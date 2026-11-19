@@ -4,7 +4,6 @@ package identity
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -78,6 +77,8 @@ type Target struct {
 	// Statements are the statements of the resource's own policy: a bucket policy, a key policy, a
 	// secret policy, or a table policy. Empty when the plan gives none.
 	Statements []policy.Statement
+	// UnreadablePolicies lists addresses of resource policies that failed to parse.
+	UnreadablePolicies []string
 }
 
 // ActionsFor returns the actions evaluated for a kind of resource.
@@ -114,6 +115,8 @@ func KindOfAction(action string) string {
 type target struct {
 	Target
 	arn       string
+	region    string
+	account   string
 	pol       []policy.Statement
 	hasPolicy bool
 	family    string // the request resource when the plan gives no ARN
@@ -130,26 +133,42 @@ type role struct {
 	boundaryUnresolved string
 }
 
-// Targets lists the resources the engine judges, in graph order.
-func Targets(g *graph.Graph) []Target {
-	ts, _ := buildTargets(g)
+// Targets lists the resources the engine judges, in graph order. If any resource policy fails to
+// parse, Targets still returns all targets, records the unreadable policy addresses on each affected
+// target, and returns the first parse error.
+func Targets(g *graph.Graph) ([]Target, error) {
+	ts, err := buildTargetsLenient(g)
 	out := make([]Target, len(ts))
 	for i, t := range ts {
 		out[i] = t.Target
 		out[i].Statements = t.pol
 	}
-	return out
+	return out, err
 }
 
 func buildTargets(g *graph.Graph) ([]target, error) {
+	ts, err := buildTargetsLenient(g)
+	if err != nil {
+		return nil, err
+	}
+	return ts, nil
+}
+
+func buildTargetsLenient(g *graph.Graph) ([]target, error) {
 	bucketPolicies := map[string][]policy.Statement{}
+	bucketUnreadable := map[string][]string{}
+	var firstErr error
 	for _, r := range g.Resources {
 		if r.Change == "delete" || r.Type != graph.TypeS3BucketPolicy {
 			continue
 		}
 		st, err := policy.Parse(r.Policy, r.Address)
 		if err != nil {
-			return nil, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			bucketUnreadable[r.Bucket] = append(bucketUnreadable[r.Bucket], r.Address)
+			continue
 		}
 		bucketPolicies[r.Bucket] = append(bucketPolicies[r.Bucket], st...)
 	}
@@ -165,20 +184,36 @@ func buildTargets(g *graph.Graph) ([]target, error) {
 			if arn == "" {
 				arn = "arn:aws:s3:::" + r.Name
 			}
-			out = append(out, target{Target: Target{Kind: KindBucket, Name: r.Name, Names: []string{r.Name}, Ref: arn}, arn: arn, pol: bucketPolicies[r.Name], hasPolicy: true})
+			out = append(out, target{
+				Target: Target{
+					Kind:               KindBucket,
+					Name:               r.Name,
+					Names:              []string{r.Name},
+					Ref:                arn,
+					UnreadablePolicies: bucketUnreadable[r.Name],
+				},
+				arn:       arn,
+				region:    r.Region,
+				account:   r.AccountID,
+				pol:       bucketPolicies[r.Name],
+				hasPolicy: true,
+			})
 		case graph.TypeKMSKey, graph.TypeSecret, graph.TypeDynamoDBTable:
 			t, err := dataTarget(r)
 			if err != nil {
-				return nil, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				t.UnreadablePolicies = append(t.UnreadablePolicies, r.Address)
 			}
 			out = append(out, t)
 		}
 	}
-	return out, nil
+	return out, firstErr
 }
 
 func dataTarget(r graph.Resource) (target, error) {
-	t := target{arn: r.ARN}
+	t := target{arn: r.ARN, region: r.Region, account: r.AccountID}
 	switch r.Type {
 	case graph.TypeKMSKey:
 		t.Kind = KindKey
@@ -444,12 +479,14 @@ func (l layerResult) ref(s policy.Statement) string { return l.name + ":" + s.Re
 // requestFacts are the condition facts the graph holds for a request: the account of the principal
 // and the region of the resource. The request path (VPC, endpoint) and the source account are not
 // part of an identity request, so conditions on them stay undecided.
-func requestFacts(principal, resource string) policy.Facts {
+func requestFacts(principal, resource, region string) policy.Facts {
 	var f policy.Facts
-	if a := accountOfPrincipal(principal); a != "" && !strings.Contains(a, "${") {
+	if a := policy.AccountOfPrincipal(principal); a != "" && !strings.Contains(a, "${") {
 		f.PrincipalAccount = a
 	}
-	if p := strings.Split(resource, ":"); len(p) >= 4 && p[0] == "arn" {
+	if region != "" && !strings.ContainsAny(region, "*?$") {
+		f.RequestedRegion = region
+	} else if p := strings.Split(resource, ":"); len(p) >= 4 && p[0] == "arn" {
 		if r := p[3]; r != "" && !strings.ContainsAny(r, "*?$") {
 			f.RequestedRegion = r
 		}
@@ -510,7 +547,7 @@ func (c config) markers(external, session bool) []string {
 func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 	res := t.requestResource(action)
 	arn := ro.node.ARN
-	facts := requestFacts(arn, res)
+	facts := requestFacts(arn, res, t.region)
 
 	id := evalLayer(LayerIdentity, ro.statements, action, res, nil, facts)
 	for _, a := range ro.unresolved {
@@ -563,12 +600,21 @@ func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 	}
 
 	// A key policy decides first. Without one the plan does not say who may use the key.
+	// For buckets, secrets, and tables in the same account, a resource policy statement that names
+	// the role directly (not only the account root) grants access without an identity Allow
+	// (decision 0009).
 	var extra []string
-	if t.Kind == KindKey {
+	roleAcct := policy.AccountOfPrincipal(arn)
+	// An unknown account (the Terraform plan does not carry one for a bucket) is neither same nor
+	// cross account: a direct grant then leaves the finding unknown rather than allowing it.
+	accountKnown := t.account != "" && roleAcct != ""
+	sameAccount := accountKnown && t.account == roleAcct
+	switch {
+	case t.Kind == KindKey:
 		if !t.hasPolicy {
 			return done(verdict.Unknown, []string{KindKey + ":" + policyAbsent})
 		}
-		direct, directMaybe := keyDirectAllow(t.pol, action, res, arn, facts)
+		direct, directMaybe := resourceDirectAllow(KindKey, t.pol, action, res, arn, facts)
 		switch {
 		case len(direct) > 0:
 			// The key policy names the role itself: no identity Allow is needed.
@@ -578,6 +624,20 @@ func (c config) evalRole(ro role, t target, action string) verdict.Finding {
 			return done(verdict.Deny, []string{KindKey + ":" + implicitDeny})
 		case len(directMaybe) > 0 && len(id.allowYes) == 0:
 			// A direct grant under a Condition could make the identity Allow unnecessary.
+			id.allowMaybe = append(id.allowMaybe, directMaybe...)
+			required = replaceLayer(required, id)
+		}
+	case (sameAccount || !accountKnown) && len(t.pol) > 0:
+		direct, directMaybe := resourceDirectAllow(t.Kind, t.pol, action, res, arn, facts)
+		if !accountKnown {
+			directMaybe = append(directMaybe, direct...)
+			direct = nil
+		}
+		switch {
+		case len(direct) > 0:
+			required = without(required, LayerIdentity)
+			extra = direct
+		case len(directMaybe) > 0 && len(id.allowYes) == 0:
 			id.allowMaybe = append(id.allowMaybe, directMaybe...)
 			required = replaceLayer(required, id)
 		}
@@ -628,18 +688,18 @@ func without(ls []layerResult, name string) []layerResult {
 	return out
 }
 
-// keyDirectAllow returns the key policy statements that Allow the action for a principal they name
-// directly, as opposed to the account root.
-func keyDirectAllow(sts []policy.Statement, action, res, arn string, f policy.Facts) (yes, maybe []string) {
+// resourceDirectAllow returns the resource policy statements that Allow the action for a principal
+// they name directly (or "*"), as opposed to an account root.
+func resourceDirectAllow(kind string, sts []policy.Statement, action, res, arn string, f policy.Facts) (yes, maybe []string) {
 	for _, s := range sts {
 		if s.Effect != "Allow" {
 			continue
 		}
 		switch s.AppliesWith(f, s.Action(action), s.Resource(res), s.PrincipalDirect(arn)) {
 		case policy.Yes:
-			yes = append(yes, KindKey+":"+s.Ref())
+			yes = append(yes, kind+":"+s.Ref())
 		case policy.Maybe:
-			maybe = append(maybe, KindKey+":"+s.Ref())
+			maybe = append(maybe, kind+":"+s.Ref())
 		}
 	}
 	return yes, maybe
@@ -662,7 +722,7 @@ func externalPrincipals(t target, known map[string]bool, accounts map[string]boo
 	add := func(p string) {
 		// The root of an account in the plan is a delegation to that account's IAM policies, not a
 		// principal of its own: the roles in the account are judged through their identity policies.
-		if acct := accountOfPrincipal(p); acct != "" && accounts[acct] && (p == acct || p == "arn:aws:iam::"+acct+":root") {
+		if acct := policy.AccountOfPrincipal(p); acct != "" && accounts[acct] && (p == acct || p == "arn:aws:iam::"+acct+":root") {
 			return
 		}
 		if !seen[p] && !known[p] {
@@ -687,7 +747,7 @@ func externalPrincipals(t target, known map[string]bool, accounts map[string]boo
 
 func (c config) evalExternal(principal string, t target, action string) verdict.Finding {
 	res := t.requestResource(action)
-	facts := requestFacts(principal, res)
+	facts := requestFacts(principal, res, t.region)
 	l := layerResult{name: t.Kind}
 	apply := func(layer layerResult, sts []policy.Statement) layerResult {
 		for _, s := range sts {
@@ -695,7 +755,7 @@ func (c config) evalExternal(principal string, t target, action string) verdict.
 			if principal == "*" {
 				// Anyone: only a statement that names everyone applies to everyone.
 				pm = policy.No
-				if s.AnyPrincipal || containsStar(s.AWS) {
+				if s.AnyPrincipal || policy.ContainsStar(s.AWS) {
 					pm = policy.Yes
 				}
 			} else {
@@ -752,15 +812,6 @@ func (c config) evalExternal(principal string, t target, action string) verdict.
 	return finding(principal, action, t, verdict.Deny, append([]string{t.Kind + ":" + implicitDeny}, mk...)...)
 }
 
-func containsStar(l []string) bool {
-	for _, s := range l {
-		if s == "*" {
-			return true
-		}
-	}
-	return false
-}
-
 func uniq(in []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(in))
@@ -790,14 +841,4 @@ func nonEmpty(vs ...string) []string {
 		}
 	}
 	return out
-}
-
-var bareAccount = regexp.MustCompile(`^[0-9]{12}$`)
-
-// accountOfPrincipal returns the account an AWS principal names, or "".
-func accountOfPrincipal(p string) string {
-	if bareAccount.MatchString(p) {
-		return p
-	}
-	return policy.AccountOf(p)
 }

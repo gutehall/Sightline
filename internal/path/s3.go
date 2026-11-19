@@ -56,11 +56,12 @@ type index struct {
 	prefixLists map[string]graph.Resource // by id and by address
 	sgRules     map[string][]graph.SGRule
 
-	tgws      map[string]graph.Resource
-	tgwAtts   map[string]graph.Resource
-	tgwTables map[string]graph.Resource
-	tgwRoutes map[string][]graph.Resource // by Transit Gateway route table
-	tgwOpaque bool                        // the plan has Transit Gateway attachments of kinds the model does not read
+	tgws       map[string]graph.Resource
+	tgwAtts    map[string]graph.Resource
+	tgwAttList []graph.Resource // Transit Gateway attachments in graph order for deterministic lookup
+	tgwTables  map[string]graph.Resource
+	tgwRoutes  map[string][]graph.Resource // by Transit Gateway route table
+	tgwOpaque  bool                        // the plan has Transit Gateway attachments of kinds the model does not read
 }
 
 func build(g *graph.Graph) *index {
@@ -124,6 +125,7 @@ func build(g *graph.Graph) *index {
 			put(ix.tgws, r)
 		case graph.TypeTransitGatewayAttachment:
 			put(ix.tgwAtts, r)
+			ix.tgwAttList = append(ix.tgwAttList, r)
 		case graph.TypeTransitGatewayRouteTable:
 			put(ix.tgwTables, r)
 		}
@@ -149,52 +151,57 @@ func build(g *graph.Graph) *index {
 // EvaluateS3Reach gives one finding per subnet in the graph: reachable, unreachable, or unknown.
 // Evidence is the hop list. For unreachable, the last entry is "missing:<hop>"; for unknown, it is
 // "unknown:<why>". A resource the plan deletes is not part of the result.
-func EvaluateS3Reach(g *graph.Graph) []verdict.Finding { return evaluate(g, s3Svc) }
+func EvaluateS3Reach(g *graph.Graph) []verdict.Finding {
+	return evaluateServices(g, s3Svc)
+}
 
 // EvaluateServiceReach gives one finding per subnet for each of KMS, Secrets Manager, and DynamoDB,
 // in the same shape as EvaluateS3Reach (decision 0007).
 func EvaluateServiceReach(g *graph.Graph) []verdict.Finding {
-	var out []verdict.Finding
-	for _, svc := range []service{kmsSvc, secretsSvc, dynamoSvc} {
-		out = append(out, evaluate(g, svc)...)
-	}
-	verdict.Sort(out)
-	return out
+	return evaluateServices(g, kmsSvc, secretsSvc, dynamoSvc)
 }
 
-func evaluate(g *graph.Graph, svc service) []verdict.Finding {
+// EvaluateAll evaluates reachability for S3, KMS, Secrets Manager, and DynamoDB using a single
+// graph index build.
+func EvaluateAll(g *graph.Graph) []verdict.Finding {
+	return evaluateServices(g, s3Svc, kmsSvc, secretsSvc, dynamoSvc)
+}
+
+func evaluateServices(g *graph.Graph, svcs ...service) []verdict.Finding {
 	ix := build(g)
-	ix.svc = svc
 	unmodeled := unmodeledACLs(g)
 	var out []verdict.Finding
-	for _, s := range ix.subnets {
-		result, evidence := ix.reach(s)
-		// A network ACL can only deny, so it cannot make an unreachable path reachable. It can turn a
-		// proved-reachable path into one the review cannot prove, or into a proved-blocked one.
-		if result == verdict.Reachable {
-			if len(unmodeled) > 0 {
-				// An ACL resource the model does not read keeps the v1 rule.
-				result = verdict.Unknown
-				for _, a := range unmodeled {
-					evidence = append(evidence, "unknown:network ACL "+a+" is not modeled")
+	for _, svc := range svcs {
+		ix.svc = svc
+		for _, s := range ix.subnets {
+			result, evidence := ix.reach(s)
+			// A network ACL can only deny, so it cannot make an unreachable path reachable. It can turn a
+			// proved-reachable path into one the review cannot prove, or into a proved-blocked one.
+			if result == verdict.Reachable {
+				if len(unmodeled) > 0 {
+					// An ACL resource the model does not read keeps the v1 rule.
+					result = verdict.Unknown
+					for _, a := range unmodeled {
+						evidence = append(evidence, "unknown:network ACL "+a+" is not modeled")
+					}
+				} else if len(ix.acls) > 0 {
+					result, evidence = ix.applyACLs(evidence)
 				}
-			} else if len(ix.acls) > 0 {
-				result, evidence = ix.applyACLs(evidence)
 			}
+			// Unknown is never stored as reachable.
+			if result == verdict.Reachable && hasUnknown(evidence) {
+				result = verdict.Unknown
+			}
+			out = append(out, verdict.Finding{
+				ID:       fmt.Sprintf("path:%s:reach-%s:%s", s.Address, svc.name, svc.name),
+				Kind:     verdict.KindPath,
+				Subject:  s.Address,
+				Action:   "reach-" + svc.name,
+				Resource: svc.name,
+				Result:   result,
+				Evidence: evidence,
+			})
 		}
-		// Unknown is never stored as reachable.
-		if result == verdict.Reachable && hasUnknown(evidence) {
-			result = verdict.Unknown
-		}
-		out = append(out, verdict.Finding{
-			ID:       fmt.Sprintf("path:%s:reach-%s:%s", s.Address, svc.name, svc.name),
-			Kind:     verdict.KindPath,
-			Subject:  s.Address,
-			Action:   "reach-" + svc.name,
-			Resource: svc.name,
-			Result:   result,
-			Evidence: evidence,
-		})
 	}
 	verdict.Sort(out)
 	return out
@@ -469,7 +476,7 @@ func (ix *index) endpointPolicy(ep graph.Resource) (policy.Match, string) {
 		allow, deny := false, false
 		for _, s := range sts {
 			pm := policy.Maybe
-			if (s.AnyPrincipal || containsStar(s.AWS)) && !s.NotPrincipal {
+			if (s.AnyPrincipal || policy.ContainsStar(s.AWS)) && !s.NotPrincipal {
 				pm = policy.Yes
 			}
 			m := s.AppliesWith(f, s.Action(act), s.Resource(all), pm)
@@ -502,15 +509,6 @@ func (ix *index) endpointPolicy(ep graph.Resource) (policy.Match, string) {
 		return policy.Maybe, "endpoint policy has a Condition or Principal that cannot be decided offline"
 	}
 	return policy.Maybe, "endpoint policy does not allow every " + svc.label + " action the path needs"
-}
-
-func containsStar(l []string) bool {
-	for _, s := range l {
-		if s == "*" {
-			return true
-		}
-	}
-	return false
 }
 
 // InternetSubnet is a subnet whose own route table has a route to an internet gateway.
@@ -625,7 +623,7 @@ func (ix *index) viaTGW(src graph.Resource, def graph.Resource, hops []string) (
 }
 
 func (ix *index) attachmentOf(tgw graph.Resource, vpc string) (graph.Resource, bool) {
-	for _, a := range ix.tgwAtts {
+	for _, a := range ix.tgwAttList {
 		if (a.TransitGateway == tgw.ID || a.TransitGateway == tgw.Address) && a.VPCID == vpc {
 			return a, true
 		}

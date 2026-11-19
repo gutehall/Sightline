@@ -158,6 +158,9 @@
         },
         "resource": {
           "$ref": "#/$defs/pattern"
+        },
+        "role": {
+          "$ref": "#/$defs/pattern"
         }
       }
     },

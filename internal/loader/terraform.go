@@ -75,71 +75,116 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 			dropSensitive(rc.Change.After, rc.Change.AfterSensitive, rc.Address, "after", rep)
 			scrub(rc.Change.After, rc.Address, "after", rep)
 		}
+		chg := change(rc.Change.Actions)
 		switch rc.Type {
 		case "aws_kms_alias":
-			a := attrs(rc.Change.After)
-			folds.addAlias(a.str("target_key_id"), a.str("name"))
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				folds.addAlias(a.str("target_key_id"), a.str("name"))
+			}
 			continue
 		case "aws_kms_key_policy":
-			a := attrs(rc.Change.After)
-			pol, err := a.policy("policy")
-			if err != nil {
-				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
-			}
-			if k := a.str("key_id"); k != "" && pol != nil {
-				folds.keyPolicy[k] = pol
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				pol, err := a.policy("policy")
+				if err != nil {
+					return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+				}
+				if k := a.str("key_id"); k != "" && pol != nil {
+					folds.keyPolicy[k] = pol
+				}
 			}
 			continue
 		case "aws_secretsmanager_secret_policy":
-			a := attrs(rc.Change.After)
-			pol, err := a.policy("policy")
-			if err != nil {
-				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
-			}
-			if k := a.str("secret_arn"); k != "" && pol != nil {
-				folds.secretPolicy[k] = pol
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				pol, err := a.policy("policy")
+				if err != nil {
+					return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+				}
+				if k := a.str("secret_arn"); k != "" && pol != nil {
+					folds.secretPolicy[k] = pol
+				}
 			}
 			continue
 		case "aws_dynamodb_resource_policy":
-			a := attrs(rc.Change.After)
-			pol, err := a.policy("policy")
-			if err != nil {
-				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				pol, err := a.policy("policy")
+				if err != nil {
+					return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+				}
+				if k := a.str("resource_arn"); k != "" && pol != nil {
+					folds.tablePolicy[k] = pol
+				}
 			}
-			if k := a.str("resource_arn"); k != "" && pol != nil {
-				folds.tablePolicy[k] = pol
+			continue
+		case "aws_vpc_endpoint_route_table_association":
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if ep, rt := a.str("vpc_endpoint_id"), a.str("route_table_id"); ep != "" && rt != "" {
+					folds.endpointRTs[ep] = append(folds.endpointRTs[ep], rt)
+				}
+			}
+			continue
+		case "aws_vpc_endpoint_policy":
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				pol, err := a.policy("policy")
+				if err != nil {
+					return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
+				}
+				if ep := a.str("vpc_endpoint_id"); ep != "" && pol != nil {
+					folds.endpointPolicy[ep] = pol
+				}
+			}
+			continue
+		case "aws_vpc_endpoint_security_group_association":
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if ep, sg := a.str("vpc_endpoint_id"), a.str("security_group_id"); ep != "" && sg != "" {
+					folds.endpointSGs[ep] = append(folds.endpointSGs[ep], sg)
+				}
 			}
 			continue
 		case "aws_network_acl_association":
-			a := attrs(rc.Change.After)
-			if id, sub := a.str("network_acl_id"), a.str("subnet_id"); id != "" && sub != "" {
-				folds.aclSubnets[id] = append(folds.aclSubnets[id], sub)
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if id, sub := a.str("network_acl_id"), a.str("subnet_id"); id != "" && sub != "" {
+					folds.aclSubnets[id] = append(folds.aclSubnets[id], sub)
+				}
 			}
 			continue
 		case "aws_ec2_managed_prefix_list_entry":
-			a := attrs(rc.Change.After)
-			if id, cidr := a.str("prefix_list_id"), a.str("cidr"); id != "" && cidr != "" {
-				folds.prefixCIDRs[id] = append(folds.prefixCIDRs[id], cidr)
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if id, cidr := a.str("prefix_list_id"), a.str("cidr"); id != "" && cidr != "" {
+					folds.prefixCIDRs[id] = append(folds.prefixCIDRs[id], cidr)
+				}
 			}
 			continue
 		case "aws_network_acl_rule":
-			a := attrs(rc.Change.After)
-			if id := a.str("network_acl_id"); id != "" {
-				dir := "ingress"
-				if eg, _ := a["egress"].(bool); eg {
-					dir = "egress"
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if id := a.str("network_acl_id"); id != "" {
+					dir := "ingress"
+					if eg, _ := a["egress"].(bool); eg {
+						dir = "egress"
+					}
+					folds.aclEntries[id] = append(folds.aclEntries[id], finishEntry(graph.ACLEntry{
+						RuleNumber: intOf(a["rule_number"]), Direction: dir, Action: a.str("rule_action"), Protocol: a.str("protocol"),
+						CIDRBlock: a.str("cidr_block"), IPv6CIDR: a.str("ipv6_cidr_block"), FromPort: intOf(a["from_port"]), ToPort: intOf(a["to_port"]),
+					}))
 				}
-				folds.aclEntries[id] = append(folds.aclEntries[id], finishEntry(graph.ACLEntry{
-					RuleNumber: intOf(a["rule_number"]), Direction: dir, Action: a.str("rule_action"), Protocol: a.str("protocol"),
-					CIDRBlock: a.str("cidr_block"), IPv6CIDR: a.str("ipv6_cidr_block"), FromPort: intOf(a["from_port"]), ToPort: intOf(a["to_port"]),
-				}))
 			}
 			continue
 		case "aws_ec2_transit_gateway_route_table_association":
 			// Folded into the attachment's route_table; not a node and not skipped.
-			a := attrs(rc.Change.After)
-			if att := a.str("transit_gateway_attachment_id"); att != "" {
-				tgwAssoc[att] = a.str("transit_gateway_route_table_id")
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if att := a.str("transit_gateway_attachment_id"); att != "" {
+					tgwAssoc[att] = a.str("transit_gateway_route_table_id")
+				}
 			}
 			continue
 		case "aws_ec2_transit_gateway_route_table_propagation":
@@ -150,30 +195,31 @@ func ParseTerraformPlan(data []byte) (*graph.Graph, *Report, error) {
 		}
 		if rc.Type == "aws_route_table_association" {
 			// Folded into the subnet's route_table; not a node and not skipped.
-			a := attrs(rc.Change.After)
-			if sub := a.str("subnet_id"); sub != "" {
-				assoc[sub] = a.str("route_table_id")
+			if chg != "delete" {
+				a := attrs(rc.Change.After)
+				if sub := a.str("subnet_id"); sub != "" {
+					assoc[sub] = a.str("route_table_id")
+				}
 			}
 			continue
 		}
-		r, known, err := convert(rc)
+		nodes, known, err := convert(rc)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, rc.Address, err)
 		}
-		if r != nil {
-			if f := requiredMissing(r); f != "" {
+		if !known || len(nodes) == 0 {
+			g.Skipped = append(g.Skipped, graph.Skipped{Address: rc.Address, Type: rc.Type})
+			continue
+		}
+		for i := range nodes {
+			if f := requiredMissing(&nodes[i]); f != "" {
 				if secretDroppedFor(rep, rc.Address) {
 					return nil, nil, fmt.Errorf("%w: %s: %w (%s)", ErrInvalidPlan, rc.Address, errSecretRequired, f)
 				}
 				return nil, nil, fmt.Errorf("%w: %s: required field %s is missing", ErrInvalidPlan, rc.Address, f)
 			}
 		}
-		switch {
-		case !known || r == nil:
-			g.Skipped = append(g.Skipped, graph.Skipped{Address: rc.Address, Type: rc.Type})
-		default:
-			g.Resources = append(g.Resources, *r)
-		}
+		g.Resources = append(g.Resources, nodes...)
 	}
 	for i := range g.Resources {
 		if n := &g.Resources[i]; n.Type == graph.TypeSubnet {
@@ -219,19 +265,19 @@ func change(actions []string) string {
 		return false
 	}
 	switch {
-	case has("delete"):
-		return "delete"
 	case has("create"):
 		return "create"
+	case has("delete"):
+		return "delete"
 	case has("update"):
 		return "update"
 	}
 	return "no-op"
 }
 
-// convert maps one resource change. known is false for a type outside the v1 set;
-// a nil resource with known true means a v1 type that is out of scope (a non-gateway endpoint).
-func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
+// convert maps one resource change to one or more graph nodes. known is false for a type outside
+// the modeled set (or an out-of-scope variant, such as a Gateway Load Balancer endpoint).
+func convert(rc resourceChange) (nodes []graph.Resource, known bool, err error) {
 	a := attrs(rc.Change.After)
 	base := graph.Resource{Address: rc.Address, Change: change(rc.Change.Actions)}
 
@@ -250,6 +296,41 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		if base.AssumeRolePolicy, err = a.policy("assume_role_policy"); err != nil {
 			return nil, true, err
 		}
+		nodes = []graph.Resource{base}
+		roleKey := graph.FirstNonEmpty(base.Name, base.ARN)
+		for i, item := range a.list("inline_policy") {
+			pa := attrs(item)
+			if pa.str("name") == "" && pa.str("policy") == "" {
+				if _, hasPol := item["policy"]; hasPol {
+					continue // Terraform's empty inline_policy {} clearing block
+				}
+			}
+			pol, perr := pa.policy("policy")
+			if perr != nil {
+				return nil, true, perr
+			}
+			nodes = append(nodes, graph.Resource{
+				Address: fmt.Sprintf("%s/inline_policy[%d]", rc.Address, i),
+				Change:  base.Change,
+				Type:    graph.TypeIAMPolicy,
+				Name:    pa.str("name"),
+				Role:    roleKey,
+				Policy:  pol,
+			})
+		}
+		for i, arn := range a.strs("managed_policy_arns") {
+			if arn == "" {
+				continue
+			}
+			nodes = append(nodes, graph.Resource{
+				Address:   fmt.Sprintf("%s/managed_policy_arns[%d]", rc.Address, i),
+				Change:    base.Change,
+				Type:      graph.TypeIAMPolicyAttach,
+				Role:      roleKey,
+				PolicyARN: arn,
+			})
+		}
+		return nodes, true, nil
 	case "aws_iam_role_policy", "aws_iam_policy":
 		base.Type, base.Name, base.ARN, base.Role = graph.TypeIAMPolicy, a.str("name"), a.str("arn"), a.str("role")
 		if base.Policy, err = a.policy("policy"); err != nil {
@@ -257,6 +338,22 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		}
 	case "aws_iam_role_policy_attachment":
 		base.Type, base.Role, base.PolicyARN = graph.TypeIAMPolicyAttach, a.str("role"), a.str("policy_arn")
+	case "aws_iam_policy_attachment":
+		roles := a.strs("roles")
+		if len(roles) == 0 {
+			return nil, false, nil // attached only to users or groups: not modeled
+		}
+		policyARN := a.str("policy_arn")
+		for i, role := range roles {
+			nodes = append(nodes, graph.Resource{
+				Address:   fmt.Sprintf("%s[%d]", rc.Address, i),
+				Change:    base.Change,
+				Type:      graph.TypeIAMPolicyAttach,
+				Role:      role,
+				PolicyARN: policyARN,
+			})
+		}
+		return nodes, true, nil
 	case "aws_security_group":
 		base.Type, base.ID, base.VPCID = graph.TypeSecurityGroup, a.str("id"), a.str("vpc_id")
 		for _, dir := range []string{"ingress", "egress"} {
@@ -301,9 +398,26 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 		base.RouteTable = a.str("route_table_id")
 	case "aws_route_table":
 		base.Type, base.ID, base.VPCID = graph.TypeRouteTable, a.str("id"), a.str("vpc_id")
+		nodes = []graph.Resource{base}
+		rtKey := graph.FirstNonEmpty(base.ID, base.Address)
+		for i, item := range a.list("route") {
+			ra := attrs(item)
+			dest := graph.FirstNonEmpty(ra.str("cidr_block"), ra.str("ipv6_cidr_block"), ra.str("destination_prefix_list_id"))
+			kind, target := routeTarget(ra)
+			nodes = append(nodes, graph.Resource{
+				Address:     fmt.Sprintf("%s/route[%d]", rc.Address, i),
+				Change:      base.Change,
+				Type:        graph.TypeRoute,
+				RouteTable:  rtKey,
+				Destination: dest,
+				TargetKind:  kind,
+				Target:      target,
+			})
+		}
+		return nodes, true, nil
 	case "aws_route":
 		base.Type, base.RouteTable = graph.TypeRoute, a.str("route_table_id")
-		base.Destination = firstNonEmpty(a.str("destination_cidr_block"), a.str("destination_ipv6_cidr_block"), a.str("destination_prefix_list_id"))
+		base.Destination = graph.FirstNonEmpty(a.str("destination_cidr_block"), a.str("destination_ipv6_cidr_block"), a.str("destination_prefix_list_id"))
 		base.TargetKind, base.Target = routeTarget(a)
 	case "aws_ec2_transit_gateway":
 		base.Type, base.ID = graph.TypeTransitGateway, a.str("id")
@@ -382,7 +496,7 @@ func convert(rc resourceChange) (r *graph.Resource, known bool, err error) {
 	default:
 		return nil, false, nil
 	}
-	return &base, true, nil
+	return []graph.Resource{base}, true, nil
 }
 
 func routeTarget(a attrs) (kind, target string) {
@@ -430,15 +544,6 @@ func sgRule(direction string, a attrs) graph.SGRule {
 		r.ToPort = &v
 	}
 	return r
-}
-
-func firstNonEmpty(vs ...string) string {
-	for _, v := range vs {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // attrs reads loosely typed plan attributes. Missing or unknown values read as empty.

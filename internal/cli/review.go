@@ -37,6 +37,8 @@ Flags:
                        <role>=<file> to apply it to one role, by name or ARN. Repeat it once per role
   --rcp <file>         a local resource control policy JSON file to apply. Repeat it to stack layers
   --rules <file>       the architect rule file (required; an empty list is {"version":1,"rules":[]})
+  --format <fmt>       output format: json (default), summary, sarif, or html
+  --only-rules         include only rule findings in the output (omit raw identity and path findings)
   --account-id <id>    fill AWS::AccountId for CloudFormation and CDK inputs
   --region <region>    fill AWS::Region for CloudFormation and CDK inputs
   --live               read the account to resolve hops the plan leaves unknown. Only the
@@ -53,9 +55,9 @@ Exit codes:
 `
 
 type reviewArgs struct {
-	input, template, rules, account, region string
-	scp, sessionPolicy, rcp                 multiFlag // each may repeat
-	live                                    bool
+	input, template, rules, account, region, format string
+	scp, sessionPolicy, rcp                         multiFlag // each may repeat
+	live, onlyRules                                 bool
 }
 
 // multiFlag is a flag that can be given more than once. The values keep their command-line order.
@@ -77,6 +79,8 @@ func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
 	fs.Var(&a.sessionPolicy, "session-policy", "")
 	fs.Var(&a.rcp, "rcp", "")
 	fs.StringVar(&a.rules, "rules", "", "")
+	fs.StringVar(&a.format, "format", formatJSON, "")
+	fs.BoolVar(&a.onlyRules, "only-rules", false, "")
 	fs.StringVar(&a.account, "account-id", "", "")
 	fs.StringVar(&a.region, "region", "", "")
 	fs.BoolVar(&a.live, "live", false, "")
@@ -95,6 +99,10 @@ func parseReviewArgs(args []string, stderr io.Writer) (reviewArgs, bool) {
 	}
 	if len(positional) != 1 {
 		fmt.Fprintf(stderr, "sightline review: expected one plan argument, got %d\n\n%s", len(positional), reviewUsage)
+		return a, false
+	}
+	if !validFormat(a.format) {
+		fmt.Fprintf(stderr, "sightline review: unsupported --format %q (want json, summary, sarif, or html)\n\n%s", a.format, reviewUsage)
 		return a, false
 	}
 	a.input = positional[0]
@@ -162,17 +170,18 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	findings := append(idf, path.EvaluateS3Reach(g)...)
-	findings = append(findings, path.EvaluateServiceReach(g)...)
+	findings := append(idf, path.EvaluateAll(g)...)
 	findings = append(findings, rules.Apply(rs, g, findings)...)
 	v := verdict.New(findings)
 
 	// Skipped types as names and counts, and how many secret-shaped values were dropped. Never the values.
 	rep.WriteSummary(stderr, g)
 
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
+	outVerdict := v
+	if a.onlyRules {
+		outVerdict = filterRulesOnly(v)
+	}
+	if err := writeOutput(stdout, a.format, a.input, outVerdict); err != nil {
 		return fail(stderr, err)
 	}
 

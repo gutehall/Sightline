@@ -144,26 +144,45 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 		r := res[id]
 		c.types[id] = r.Type
 		c.refs[id] = prefix + id
+		if r.Type == "AWS::SecretsManager::Secret" {
+			c.secretNames[id] = prefix + id
+		}
+	}
+	for _, id := range logicals {
+		r := res[id]
+		if r.Properties == nil {
+			continue
+		}
+		resolvedName := func(prop string) string {
+			v, ok := r.Properties[prop]
+			if !ok || v == nil {
+				return ""
+			}
+			s, ok := c.resolve(v).(string)
+			if !ok || s == "" || strings.Contains(s, "${unresolved:") || hasSecret(s) {
+				return ""
+			}
+			return s
+		}
 		switch r.Type {
 		case "AWS::S3::Bucket":
-			if n, ok := r.Properties["BucketName"].(string); ok && n != "" {
+			if n := resolvedName("BucketName"); n != "" {
 				c.refs[id] = n
 			}
 		case "AWS::IAM::Role":
-			if n, ok := r.Properties["RoleName"].(string); ok && n != "" {
+			if n := resolvedName("RoleName"); n != "" {
 				c.refs[id] = n
 			}
 		case "AWS::IAM::ManagedPolicy":
-			if n, ok := r.Properties["ManagedPolicyName"].(string); ok && n != "" {
+			if n := resolvedName("ManagedPolicyName"); n != "" {
 				c.refs[id] = n
 			}
 		case "AWS::SecretsManager::Secret":
-			c.secretNames[id] = prefix + id
-			if n, ok := r.Properties["Name"].(string); ok && n != "" {
+			if n := resolvedName("Name"); n != "" {
 				c.secretNames[id] = n
 			}
 		case "AWS::DynamoDB::Table":
-			if n, ok := r.Properties["TableName"].(string); ok && n != "" {
+			if n := resolvedName("TableName"); n != "" {
 				c.refs[id] = n // Ref to a table is its name
 			}
 		}
@@ -205,7 +224,11 @@ func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions
 			folds.addAlias(c.keyARN(c.keyOf(a.str("TargetKeyId"))), a.str("AliasName"))
 			continue
 		case "AWS::SecretsManager::ResourcePolicy":
-			if pol, err := docOf(a["ResourcePolicy"]); err == nil && pol != nil {
+			pol, err := docOf(a["ResourcePolicy"])
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: %s: %v", ErrInvalidPlan, prefix+id, err)
+			}
+			if pol != nil {
 				folds.secretPolicy[a.str("SecretId")] = pol
 			}
 			continue
@@ -332,7 +355,7 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 			nodes = append(nodes, graph.Resource{Address: fmt.Sprintf("%s/ManagedPolicyArns[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicyAttach, Role: key, PolicyARN: arn})
 		}
 		return nodes, true, nil
-	case "AWS::IAM::Policy", "AWS::IAM::ManagedPolicy":
+	case "AWS::IAM::Policy":
 		roles := a.strs("Roles")
 		if len(roles) == 0 {
 			return nil, false, nil // attached only to users or groups: not modeled
@@ -342,13 +365,21 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 			return nil, true, err
 		}
 		for i, role := range roles {
-			n := graph.Resource{Address: fmt.Sprintf("%s[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicy, Role: role, Policy: doc}
-			if typ == "AWS::IAM::Policy" {
-				n.Name = a.str("PolicyName")
-			} else {
-				n.Name, n.ARN = key, "arn:aws:iam::"+c.account()+":policy/"+key
-			}
-			nodes = append(nodes, n)
+			nodes = append(nodes, graph.Resource{Address: fmt.Sprintf("%s[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicy, Name: a.str("PolicyName"), Role: role, Policy: doc})
+		}
+		return nodes, true, nil
+	case "AWS::IAM::ManagedPolicy":
+		doc, err := docOf(a["PolicyDocument"])
+		if err != nil {
+			return nil, true, err
+		}
+		arn := "arn:aws:iam::" + c.account() + ":policy/" + key
+		roles := a.strs("Roles")
+		if len(roles) == 0 {
+			return []graph.Resource{{Address: addr, Change: chg, Type: graph.TypeIAMPolicy, Name: key, ARN: arn, Policy: doc}}, true, nil
+		}
+		for i, role := range roles {
+			nodes = append(nodes, graph.Resource{Address: fmt.Sprintf("%s[%d]", addr, i), Change: chg, Type: graph.TypeIAMPolicy, Name: key, ARN: arn, Role: role, Policy: doc})
 		}
 		return nodes, true, nil
 	case "AWS::EC2::SecurityGroup":
@@ -382,7 +413,7 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 	case "AWS::EC2::Route":
 		n := base(graph.TypeRoute)
 		n.RouteTable = a.str("RouteTableId")
-		n.Destination = firstNonEmpty(a.str("DestinationCidrBlock"), a.str("DestinationIpv6CidrBlock"), a.str("DestinationPrefixListId"))
+		n.Destination = graph.FirstNonEmpty(a.str("DestinationCidrBlock"), a.str("DestinationIpv6CidrBlock"), a.str("DestinationPrefixListId"))
 		switch {
 		case a.str("GatewayId") != "":
 			gw := a.str("GatewayId")
@@ -438,13 +469,13 @@ func (c *cfnCtx) convert(id, addr, typ, chg string, a attrs) (nodes []graph.Reso
 		return []graph.Resource{n}, true, err
 	case "AWS::SecretsManager::Secret":
 		n := base(graph.TypeSecret)
-		n.Name = firstNonEmpty(a.str("Name"), key)
+		n.Name = graph.FirstNonEmpty(a.str("Name"), key)
 		n.ARN = c.secretARN(n.Name)
 		n.Region, n.AccountID = c.opts.Region, c.opts.AccountID
 		return []graph.Resource{n}, true, nil
 	case "AWS::DynamoDB::Table":
 		n := base(graph.TypeDynamoDBTable)
-		n.Name = firstNonEmpty(a.str("TableName"), key)
+		n.Name = graph.FirstNonEmpty(a.str("TableName"), key)
 		n.ARN = c.tableARN(n.Name)
 		n.Region, n.AccountID = c.opts.Region, c.opts.AccountID
 		if rp, ok := a["ResourcePolicy"].(map[string]any); ok {
@@ -538,7 +569,7 @@ func cfnRule(direction string, a attrs) graph.SGRule {
 	if v, ok := a.integer("ToPort"); ok {
 		r.ToPort = &v
 	}
-	if v := firstNonEmpty(a.str("CidrIp")); v != "" {
+	if v := graph.FirstNonEmpty(a.str("CidrIp")); v != "" {
 		r.CIDRBlocks = []string{v}
 	}
 	if v := a.str("CidrIpv6"); v != "" {
@@ -557,10 +588,27 @@ func cfnRule(direction string, a attrs) graph.SGRule {
 	return r
 }
 
-// docOf turns a resolved policy document into compact JSON. An absent document is nil.
+// docOf turns a resolved policy document (object or JSON string) into compact JSON. An absent document is nil.
 func docOf(v any) (graph.RawPolicy, error) {
 	if v == nil {
 		return nil, nil
+	}
+	if s, ok := v.(string); ok {
+		if s == "" {
+			return nil, nil
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(s), &obj); err != nil {
+			return nil, fmt.Errorf("policy document is not a JSON object: %v", err)
+		}
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, []byte(s)); err != nil {
+			return nil, fmt.Errorf("policy document is not JSON: %v", err)
+		}
+		return buf.Bytes(), nil
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil, fmt.Errorf("policy document must be an object")
 	}
 	b, err := json.Marshal(v)
 	if err != nil {

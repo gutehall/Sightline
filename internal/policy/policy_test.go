@@ -164,7 +164,7 @@ func TestAClosedSetOfConditionsIsDecidedFromTheFacts(t *testing.T) {
 		"ForAllValues":                       {`{"ForAllValues:StringEquals":{"aws:SourceVpce":"vpce-1"}}`, Maybe},
 		"SecureTransport":                    {`{"Bool":{"aws:SecureTransport":"true"}}`, Maybe},
 		"one undecided key":                  {`{"StringEquals":{"aws:SourceVpce":"vpce-1","aws:PrincipalOrgID":"o-1"}}`, Maybe},
-		"an undecided key beats a false one": {`{"StringEquals":{"aws:SourceVpce":"vpce-9","aws:PrincipalOrgID":"o-1"}}`, Maybe},
+		"a false key beats an undecided one": {`{"StringEquals":{"aws:SourceVpce":"vpce-9","aws:PrincipalOrgID":"o-1"}}`, No},
 		"a placeholder value":                {`{"StringEquals":{"aws:SourceVpce":"${Endpoint}"}}`, Maybe},
 		"an unreadable block":                {`"x"`, Maybe},
 	}
@@ -185,5 +185,18 @@ func TestAClosedSetOfConditionsIsDecidedFromTheFacts(t *testing.T) {
 	}
 	if got := (Statement{}).AppliesWith(f, Yes, Yes); got != Yes {
 		t.Errorf("no Condition keeps today's result: %v", got)
+	}
+}
+
+func TestActionWithPlaceholderStillProvesMatchWhenLaterEntryMatches(t *testing.T) {
+	sts, err := Parse([]byte(`{"Statement":[{"Effect":"Deny","Action":["${var.extra}","s3:GetObject"],"Resource":"*"}]}`), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sts[0].Action("s3:GetObject"); got != Yes {
+		t.Fatalf("Action with matching entry after placeholder = %v, want Yes", got)
+	}
+	if got := sts[0].Action("s3:PutObject"); got != Maybe {
+		t.Fatalf("Action with unmatched entry and placeholder = %v, want Maybe", got)
 	}
 }

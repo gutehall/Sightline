@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
@@ -371,5 +372,31 @@ func TestADeniedCallForTheNewReadsIsClassifiedWithoutTheServicesMessage(t *testi
 		if !errors.Is(err, live.ErrDenied) || strings.Contains(err.Error(), "AKIA") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestRouteTableByIDAndBlackholeSkipping(t *testing.T) {
+	srv := fakeaws.New()
+	defer srv.Close()
+	api := newAPI(t, srv)
+	rt, err := api.RouteTableByID(context.Background(), fakeaws.RTB)
+	if err != nil || rt.ID != fakeaws.RTB || len(rt.Routes) == 0 {
+		t.Fatalf("RouteTableByID = %+v, err = %v", rt, err)
+	}
+	// Blackhole routes are skipped; additional unmodeled target IDs are preserved.
+	mapped := routeTable(ec2types.RouteTable{
+		RouteTableId: aws.String("rtb-1"),
+		VpcId:        aws.String("vpc-1"),
+		Routes: []ec2types.Route{
+			{DestinationCidrBlock: aws.String("0.0.0.0/0"), NatGatewayId: aws.String("nat-dead"), State: ec2types.RouteStateBlackhole},
+			{DestinationIpv6CidrBlock: aws.String("::/0"), EgressOnlyInternetGatewayId: aws.String("eigw-1"), State: ec2types.RouteStateActive},
+			{DestinationCidrBlock: aws.String("10.1.0.0/16"), CoreNetworkArn: aws.String("arn:aws:networkmanager::111111111111:core-network/core-network-1"), State: ec2types.RouteStateActive},
+		},
+	})
+	if len(mapped.Routes) != 2 {
+		t.Fatalf("expected blackhole skipped, got %+v", mapped.Routes)
+	}
+	if mapped.Routes[0].Target != "eigw-1" || mapped.Routes[1].Target != "arn:aws:networkmanager::111111111111:core-network/core-network-1" {
+		t.Fatalf("targets = %+v", mapped.Routes)
 	}
 }

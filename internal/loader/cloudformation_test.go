@@ -330,3 +330,67 @@ func TestEndpointRouteIsSynthesizedOnce(t *testing.T) {
 		t.Fatalf("routes = %d, want 2 (explicit rtb-1, synthesized rtb-2)", routes)
 	}
 }
+
+func TestCloudFormationStandaloneManagedPolicyIntrinsicNamesAndBadSecretPolicy(t *testing.T) {
+	tpl := `{"Parameters":{"Env":{"Default":"prod"}},"Resources":{
+	  "ReadPolicy":{"Type":"AWS::IAM::ManagedPolicy","Properties":{
+	    "ManagedPolicyName":{"Fn::Sub":"${Env}-read"},
+	    "PolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}
+	  }},
+	  "AppRole":{"Type":"AWS::IAM::Role","Properties":{
+	    "RoleName":{"Fn::Sub":"${Env}-app"},
+	    "ManagedPolicyArns":[{"Ref":"ReadPolicy"}],
+	    "PermissionsBoundary":{"Ref":"ReadPolicy"}
+	  }},
+	  "DataBucket":{"Type":"AWS::S3::Bucket","Properties":{"BucketName":{"Fn::Sub":"${Env}-data"}}},
+	  "DataBucketPolicy":{"Type":"AWS::S3::BucketPolicy","Properties":{
+	    "Bucket":{"Ref":"DataBucket"},
+	    "PolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":{"Fn::GetAtt":["AppRole","Arn"]}},"Action":"s3:GetObject","Resource":{"Fn::Sub":"${DataBucket.Arn}/*"}}]}
+	  }},
+	  "DbSecret":{"Type":"AWS::SecretsManager::Secret","Properties":{"Name":{"Fn::Sub":"${Env}/db"}}},
+	  "DbSecretPolicy":{"Type":"AWS::SecretsManager::ResourcePolicy","Properties":{
+	    "SecretId":{"Ref":"DbSecret"},
+	    "ResourcePolicy":"{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}"
+	  }}
+	}}`
+	g, _, err := ParseCloudFormationTemplate([]byte(tpl), CFNOptions{AccountID: "111111111111", Region: "eu-north-1"}, "cloudformation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mp, role, bucket, bpol, secret graph.Resource
+	for _, r := range g.Resources {
+		switch r.Type {
+		case graph.TypeIAMPolicy:
+			mp = r
+		case graph.TypeIAMRole:
+			role = r
+		case graph.TypeS3Bucket:
+			bucket = r
+		case graph.TypeS3BucketPolicy:
+			bpol = r
+		case graph.TypeSecret:
+			secret = r
+		}
+	}
+	if mp.ARN != "arn:aws:iam::111111111111:policy/prod-read" || len(mp.Policy) == 0 {
+		t.Fatalf("standalone managed policy missing: %+v", mp)
+	}
+	if role.Name != "prod-app" || role.PermissionsBoundary != mp.ARN {
+		t.Fatalf("role = %+v", role)
+	}
+	if bucket.Name != "prod-data" || bpol.Bucket != "prod-data" {
+		t.Fatalf("bucket=%+v bpol=%+v", bucket, bpol)
+	}
+	if secret.Name != "prod/db" || len(secret.Policy) == 0 {
+		t.Fatalf("secret = %+v", secret)
+	}
+
+	// Malformed AWS::SecretsManager::ResourcePolicy returns ErrInvalidPlan rather than being silently dropped.
+	bad := `{"Resources":{
+	  "S":{"Type":"AWS::SecretsManager::Secret","Properties":{"Name":"db"}},
+	  "SP":{"Type":"AWS::SecretsManager::ResourcePolicy","Properties":{"SecretId":{"Ref":"S"},"ResourcePolicy":"not-json"}}
+	}}`
+	if _, _, err := ParseCloudFormationTemplate([]byte(bad), CFNOptions{}, "cloudformation"); !errors.Is(err, ErrInvalidPlan) {
+		t.Fatalf("expected ErrInvalidPlan for bad ResourcePolicy, got %v", err)
+	}
+}

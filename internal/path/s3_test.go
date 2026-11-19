@@ -1503,3 +1503,29 @@ func TestADataServicePathIsNeverReachableWithUnknownEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestInterfaceEndpointPartialCIDROverlapIsUnknownNotUnreachable(t *testing.T) {
+	p := 443
+	g := ifaceWorldFor("com.amazonaws.eu-north-1.kms", func(g *graph.Graph) {
+		set(g, "sg", func(r *graph.Resource) {
+			r.Rules = []graph.SGRule{{
+				Direction: "ingress", Protocol: "tcp", FromPort: &p, ToPort: &p,
+				CIDRBlocks: []string{"10.0.1.5/32"}, // inside 10.0.1.0/24, covers only part of subnet
+			}}
+		})
+	})
+	f := svcFinding(t, g, "app", "kms")
+	if f.Result != verdict.Unknown || !hasEvidence(f, "covers only part of the subnet") {
+		t.Fatalf("partial SG CIDR overlap = %+v, want unknown", f)
+	}
+}
+
+func TestEvaluateAllMatchesIndividualEvaluators(t *testing.T) {
+	g := tf(t, "v2/passing")
+	want := append(EvaluateS3Reach(g), EvaluateServiceReach(g)...)
+	verdict.Sort(want)
+	got := EvaluateAll(g)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("EvaluateAll differs from S3+Service evaluators:\ngot  %+v\nwant %+v", got, want)
+	}
+}

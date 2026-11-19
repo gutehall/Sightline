@@ -44,6 +44,8 @@ type API interface {
 	// RouteTableFor returns the route table a subnet uses: its explicit association, or the VPC's main
 	// route table. An empty subnetID asks for the main route table only.
 	RouteTableFor(ctx context.Context, subnetID, vpcID string) (RouteTable, error)
+	// RouteTableByID returns a route table by its route table id (rtb-...).
+	RouteTableByID(ctx context.Context, id string) (RouteTable, error)
 	Subnet(ctx context.Context, id string) (SubnetInfo, error)
 	InternetGateway(ctx context.Context, id string) (IGWInfo, error)
 	NATGateway(ctx context.Context, id string) (NATInfo, error)
@@ -149,17 +151,18 @@ func Reason(err error) string {
 }
 
 type enricher struct {
-	g     *graph.Graph
-	api   API
-	rep   *Report
-	asked map[string]bool
-	have  map[string]bool // node addresses added
+	g      *graph.Graph
+	api    API
+	rep    *Report
+	asked  map[string]bool
+	have   map[string]bool   // node addresses added
+	mainRT map[string]string // vpc id -> fetched main route table id
 }
 
 // Enrich reads the account for the hops the graph leaves open and adds what it finds. See the
 // package comment for what that does and does not do.
 func Enrich(ctx context.Context, g *graph.Graph, api API) *Report {
-	e := &enricher{g: g, api: api, rep: &Report{}, asked: map[string]bool{}, have: map[string]bool{}}
+	e := &enricher{g: g, api: api, rep: &Report{}, asked: map[string]bool{}, have: map[string]bool{}, mainRT: map[string]string{}}
 	e.policies(ctx)
 	e.subnetRouteTables(ctx)
 	for i := 0; i < rounds; i++ {
@@ -271,11 +274,34 @@ func (e *enricher) subnetRouteTables(ctx context.Context) {
 	n := len(e.g.Resources) // nodes added while reading are not walked here
 	for i := 0; i < n; i++ {
 		s := e.g.Resources[i]
-		if s.Type != graph.TypeSubnet || s.Change == "delete" || s.RouteTable != "" {
+		if s.Type != graph.TypeSubnet || s.Change == "delete" {
 			continue
 		}
-		e.routeTableOf(ctx, i)
+		if s.RouteTable == "" {
+			e.routeTableOf(ctx, i)
+			continue
+		}
+		if !e.held(graph.TypeRouteTable, s.RouteTable) && idPattern.MatchString(s.RouteTable) && strings.HasPrefix(s.RouteTable, "rtb-") {
+			e.routeTableByID(ctx, s.RouteTable)
+		}
 	}
+}
+
+func (e *enricher) routeTableByID(ctx context.Context, id string) {
+	if !e.ask("rtb " + id) {
+		return
+	}
+	rt, err := e.api.RouteTableByID(ctx, id)
+	if err != nil {
+		e.gap("route table "+id, Reason(err))
+		return
+	}
+	if !idPattern.MatchString(rt.ID) || rt.ID != id {
+		e.gap("route table "+id, "the route table id is not one the live read can use")
+		return
+	}
+	e.addRouteTable(rt)
+	e.resolved("route table " + id)
 }
 
 // routeTableOf reads the route table the subnet at index i uses and sets the subnet's route_table.
@@ -293,6 +319,13 @@ func (e *enricher) routeTableOf(ctx context.Context, i int) {
 	if s.Change != "create" && idPattern.MatchString(s.ID) && strings.HasPrefix(s.ID, "subnet-") {
 		subnetID = s.ID
 	}
+	if subnetID == "" {
+		if rtID, ok := e.mainRT[vpc]; ok {
+			e.g.Resources[i].RouteTable = rtID
+			e.resolved("route table " + rtID + " of subnet " + s.Address)
+			return
+		}
+	}
 	key := "route table " + vpc + "/" + subnetID
 	if !e.ask(key) {
 		return
@@ -307,6 +340,9 @@ func (e *enricher) routeTableOf(ctx context.Context, i int) {
 		return
 	}
 	e.addRouteTable(rt)
+	if subnetID == "" {
+		e.mainRT[vpc] = rt.ID
+	}
 	e.g.Resources[i].RouteTable = rt.ID
 	e.resolved("route table " + rt.ID + " of subnet " + s.Address)
 }

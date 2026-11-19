@@ -68,9 +68,11 @@ type evaluator struct {
 	g        *graph.Graph
 	findings []verdict.Finding
 	buckets  []bucketInfo
+	targets  []identity.Target
 }
 
 func (e *evaluator) index() {
+	e.targets, _ = identity.Targets(e.g)
 	for _, r := range e.g.Resources {
 		if r.Change == "delete" || r.Type != graph.TypeS3Bucket {
 			continue
@@ -127,7 +129,7 @@ var serviceRegion = regexp.MustCompile(`^com\.amazonaws\.([a-z]{2}(?:-[a-z]+)+-[
 // the plan does not give; known is false for a type that has no region to check.
 func regionOf(r graph.Resource) (region string, regional, ok bool) {
 	switch r.Type {
-	case graph.TypeS3Bucket:
+	case graph.TypeS3Bucket, graph.TypeKMSKey, graph.TypeSecret, graph.TypeDynamoDBTable:
 		return r.Region, true, r.Region != "" && !strings.Contains(r.Region, "${")
 	case graph.TypeSubnet:
 		if m := azSuffix.FindStringSubmatch(r.AvailabilityZone); m != nil {
@@ -194,7 +196,7 @@ func (e *evaluator) noPublicPath(r Rule) []verdict.Finding {
 		}
 	}
 	if r.Resource != "" {
-		for _, t := range identity.Targets(e.g) {
+		for _, t := range e.targets {
 			if t.Kind != identity.KindBucket && matchesAny(r.Resource, t.Names) {
 				subjects = append(subjects, subject{t.Ref, t.Kind})
 			}
@@ -255,23 +257,15 @@ func (e *evaluator) planAccounts() map[string]bool {
 	return accts
 }
 
-var bareAccount = regexp.MustCompile(`^[0-9]{12}$`)
-
-// accountOfPrincipal returns the account an AWS principal names, or "".
-func accountOfPrincipal(p string) string {
-	if bareAccount.MatchString(p) {
-		return p
-	}
-	return policy.AccountOf(p)
-}
-
 // banCrossAccount: a policy Allow that names a principal outside the plan's accounts, or anyone
 // ("*"), denies. An outsider only under a Condition the review cannot decide, a placeholder, or
 // NotPrincipal is unknown. If the plan's own account cannot be told (no role, bucket, key, secret,
 // or table carries one), an AWS principal cannot be called inside or outside, so the result is unknown.
 //
-// The rule judges bucket policies by `bucket` (every bucket when neither field is given, as before)
-// and the policies of keys, secrets, and tables by `resource`. A key matches by its alias or its id.
+// The rule judges bucket policies by `bucket` (every bucket when none of bucket/resource/role is
+// given, as before), the policies of keys, secrets, and tables by `resource`, and IAM role trust
+// policies (`AssumeRolePolicy`) by `role`. A key matches by its alias or its id; a role matches by
+// its name or ARN.
 func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
 	accts := e.planAccounts()
 	var out []verdict.Finding
@@ -298,7 +292,7 @@ func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
 		}
 	}
 
-	if r.Bucket != "" || r.Resource == "" {
+	if r.Bucket != "" || (r.Resource == "" && r.Role == "") {
 		pattern := r.Bucket
 		if pattern == "" {
 			pattern = "*"
@@ -321,11 +315,43 @@ func (e *evaluator) banCrossAccount(r Rule) []verdict.Finding {
 		}
 	}
 	if r.Resource != "" {
-		for _, t := range identity.Targets(e.g) {
+		for _, t := range e.targets {
 			if t.Kind == identity.KindBucket || !matchesAny(r.Resource, t.Names) {
 				continue
 			}
-			judge(t.Kind+"-policy", t.Ref, t.Kind+" policy", [][]policy.Statement{t.Statements}, nil)
+			var unreadable []string
+			for _, addr := range t.UnreadablePolicies {
+				unreadable = append(unreadable, "unreadable-policy:"+addr)
+			}
+			judge(t.Kind+"-policy", t.Ref, t.Kind+" policy", [][]policy.Statement{t.Statements}, unreadable)
+		}
+	}
+	if r.Role != "" {
+		for _, res := range e.g.Resources {
+			if res.Change == "delete" || res.Type != graph.TypeIAMRole {
+				continue
+			}
+			var names []string
+			for _, n := range []string{res.Name, res.ARN} {
+				if n != "" {
+					names = append(names, n)
+				}
+			}
+			if !matchesAny(r.Role, names) {
+				continue
+			}
+			ref := graph.FirstNonEmpty(res.ARN, "role:"+res.Name, res.Address)
+			var policies [][]policy.Statement
+			var unreadable []string
+			if len(res.AssumeRolePolicy) > 0 {
+				sts, err := policy.Parse(res.AssumeRolePolicy, res.Address)
+				if err != nil {
+					unreadable = append(unreadable, "unreadable-policy:"+res.Address)
+				} else {
+					policies = append(policies, sts)
+				}
+			}
+			judge("role-trust-policy", ref, "role trust policy", policies, unreadable)
 		}
 	}
 	return out
@@ -354,7 +380,7 @@ func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies
 		add(policy.Yes, "*", "")
 	}
 	for _, p := range s.AWS {
-		acct := accountOfPrincipal(p)
+		acct := policy.AccountOfPrincipal(p)
 		switch {
 		case p == "*":
 			add(policy.Yes, "*", "")
@@ -377,7 +403,7 @@ func (e *evaluator) outsiders(s policy.Statement, accts map[string]bool) (denies
 // matches, any principal outside the allowed pattern that has an allow for the action denies; one the
 // review could not decide is unknown. A key matches by its alias or its id.
 func (e *evaluator) principalAction(r Rule) []verdict.Finding {
-	pattern := firstNonEmpty(r.Resource, r.Bucket)
+	pattern := graph.FirstNonEmpty(r.Resource, r.Bucket)
 	kind := identity.KindOfAction(r.Action)
 	if !inActions(r.Action) || kind == "" {
 		// The action is valid in the rule file but the engine does not evaluate it. A rule that
@@ -385,7 +411,7 @@ func (e *evaluator) principalAction(r Rule) []verdict.Finding {
 		return []verdict.Finding{ruleFinding(r, r.Principal, r.Action, pattern, verdict.Unknown, "action-not-evaluated:"+r.Action)}
 	}
 	var out []verdict.Finding
-	for _, t := range identity.Targets(e.g) {
+	for _, t := range e.targets {
 		if t.Kind != kind || !matchesAny(pattern, t.Names) {
 			continue
 		}
@@ -426,15 +452,6 @@ func matchesAny(pattern string, names []string) bool {
 		}
 	}
 	return false
-}
-
-func firstNonEmpty(vs ...string) string {
-	for _, v := range vs {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func inActions(a string) bool {

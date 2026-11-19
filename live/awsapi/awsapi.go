@@ -196,10 +196,24 @@ func (c *client) RouteTableFor(ctx context.Context, subnetID, vpcID string) (liv
 	return routeTable(out.RouteTables[0]), nil
 }
 
+func (c *client) RouteTableByID(ctx context.Context, id string) (live.RouteTable, error) {
+	out, err := c.ec2.DescribeRouteTables(ctx, &ec2.DescribeRouteTablesInput{RouteTableIds: []string{id}})
+	if err != nil {
+		return live.RouteTable{}, classify(err)
+	}
+	if len(out.RouteTables) == 0 {
+		return live.RouteTable{}, live.ErrNotFound
+	}
+	return routeTable(out.RouteTables[0]), nil
+}
+
 func routeTable(rt ec2types.RouteTable) live.RouteTable {
 	out := live.RouteTable{ID: aws.ToString(rt.RouteTableId), VPCID: aws.ToString(rt.VpcId)}
 	for _, r := range rt.Routes {
-		route := live.Route{Destination: firstNonEmpty(aws.ToString(r.DestinationCidrBlock), aws.ToString(r.DestinationPrefixListId), aws.ToString(r.DestinationIpv6CidrBlock))}
+		if r.State == ec2types.RouteStateBlackhole {
+			continue
+		}
+		route := live.Route{Destination: graph.FirstNonEmpty(aws.ToString(r.DestinationCidrBlock), aws.ToString(r.DestinationPrefixListId), aws.ToString(r.DestinationIpv6CidrBlock))}
 		switch {
 		case r.GatewayId != nil:
 			id := *r.GatewayId
@@ -220,7 +234,15 @@ func routeTable(rt ec2types.RouteTable) live.RouteTable {
 			route.TargetKind, route.Target = graph.TargetTransitGateway, *r.TransitGatewayId
 		default:
 			route.TargetKind = graph.TargetOther
-			route.Target = firstNonEmpty(aws.ToString(r.VpcPeeringConnectionId), aws.ToString(r.NetworkInterfaceId), aws.ToString(r.InstanceId))
+			route.Target = graph.FirstNonEmpty(
+				aws.ToString(r.VpcPeeringConnectionId),
+				aws.ToString(r.NetworkInterfaceId),
+				aws.ToString(r.EgressOnlyInternetGatewayId),
+				aws.ToString(r.CarrierGatewayId),
+				aws.ToString(r.LocalGatewayId),
+				aws.ToString(r.CoreNetworkArn),
+				aws.ToString(r.InstanceId),
+			)
 		}
 		out.Routes = append(out.Routes, route)
 	}
@@ -311,7 +333,7 @@ func (c *client) NetworkACLFor(ctx context.Context, subnetID string) (live.ACLIn
 			RuleNumber: intPtr(int(aws.ToInt32(e.RuleNumber))),
 			Direction:  "ingress",
 			Action:     string(e.RuleAction),
-			Protocol:   aclProtocol(aws.ToString(e.Protocol)),
+			Protocol:   graph.CanonProtocol(aws.ToString(e.Protocol)),
 			CIDRBlock:  aws.ToString(e.CidrBlock),
 			IPv6CIDR:   aws.ToString(e.Ipv6CidrBlock),
 		}
@@ -328,19 +350,6 @@ func (c *client) NetworkACLFor(ctx context.Context, subnetID string) (live.ACLIn
 		info.Entries = append(info.Entries, entry)
 	}
 	return info, nil
-}
-
-// aclProtocol names a network ACL protocol number the way the plan loaders do.
-func aclProtocol(p string) string {
-	switch p {
-	case "6", "tcp":
-		return "tcp"
-	case "17", "udp":
-		return "udp"
-	case "1", "icmp":
-		return "icmp"
-	}
-	return p // "-1" is all protocols
 }
 
 func intPtr(n int) *int { return &n }
@@ -426,13 +435,4 @@ func (c *client) KeyPolicy(ctx context.Context, keyID string) (graph.RawPolicy, 
 		return nil, live.ErrNotFound
 	}
 	return graph.RawPolicy(*out.Policy), nil
-}
-
-func firstNonEmpty(vs ...string) string {
-	for _, v := range vs {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

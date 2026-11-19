@@ -313,3 +313,105 @@ func TestATemporaryAccessKeyIdIsDroppedLikeALongLivedOne(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestTerraformReplaceActionsAreTreatedAsCreateAndDeletedFoldsAreIgnored(t *testing.T) {
+	in := `{"format_version":"1.2","resource_changes":[
+	  {"address":"aws_s3_bucket.r1","type":"aws_s3_bucket","change":{"actions":["delete","create"],"after":{"bucket":"b1","region":"eu-north-1"}}},
+	  {"address":"aws_s3_bucket.r2","type":"aws_s3_bucket","change":{"actions":["create","delete"],"after":{"bucket":"b2","region":"eu-north-1"}}},
+	  {"address":"aws_s3_bucket.del","type":"aws_s3_bucket","change":{"actions":["delete"],"after":null}},
+	  {"address":"aws_subnet.s","type":"aws_subnet","change":{"actions":["create"],"after":{"id":"subnet-1","vpc_id":"vpc-1"}}},
+	  {"address":"aws_route_table_association.old","type":"aws_route_table_association","change":{"actions":["delete"],"after":{"subnet_id":"subnet-1","route_table_id":"rtb-old"}}}
+	]}`
+	g, _, err := ParseTerraformPlan([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddr := map[string]graph.Resource{}
+	for _, r := range g.Resources {
+		byAddr[r.Address] = r
+	}
+	if byAddr["aws_s3_bucket.r1"].Change != "create" || byAddr["aws_s3_bucket.r2"].Change != "create" {
+		t.Fatalf("replace actions must map to create: r1=%q r2=%q", byAddr["aws_s3_bucket.r1"].Change, byAddr["aws_s3_bucket.r2"].Change)
+	}
+	if byAddr["aws_s3_bucket.del"].Change != "delete" {
+		t.Fatalf("pure delete = %q", byAddr["aws_s3_bucket.del"].Change)
+	}
+	if byAddr["aws_subnet.s"].RouteTable != "" {
+		t.Fatalf("deleted association folded into subnet: %+v", byAddr["aws_subnet.s"])
+	}
+}
+
+func TestTerraformInlineRoutesRolePoliciesAndEndpointFolds(t *testing.T) {
+	pol := `{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}`
+	in := `{"format_version":"1.2","resource_changes":[
+	  {"address":"aws_route_table.pub","type":"aws_route_table","change":{"actions":["create"],"after":{
+	    "id":"rtb-pub","vpc_id":"vpc-1",
+	    "route":[{"cidr_block":"0.0.0.0/0","gateway_id":"igw-1"}]
+	  }}},
+	  {"address":"aws_iam_role.app","type":"aws_iam_role","change":{"actions":["create"],"after":{
+	    "name":"app","arn":"arn:aws:iam::111111111111:role/app",
+	    "inline_policy":[{"name":"read","policy":"` + pol + `"},{"name":null,"policy":null}],
+	    "managed_policy_arns":["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+	  }}},
+	  {"address":"aws_iam_policy_attachment.multi","type":"aws_iam_policy_attachment","change":{"actions":["create"],"after":{
+	    "roles":["app","worker"],"policy_arn":"arn:aws:iam::111111111111:policy/p"
+	  }}},
+	  {"address":"aws_iam_policy_attachment.users_only","type":"aws_iam_policy_attachment","change":{"actions":["create"],"after":{
+	    "users":["alice"],"policy_arn":"arn:aws:iam::111111111111:policy/u"
+	  }}},
+	  {"address":"aws_vpc_endpoint.s3","type":"aws_vpc_endpoint","change":{"actions":["create"],"after":{
+	    "id":"vpce-gw","vpc_id":"vpc-1","vpc_endpoint_type":"Gateway","service_name":"com.amazonaws.eu-north-1.s3"
+	  }}},
+	  {"address":"aws_vpc_endpoint_route_table_association.s3","type":"aws_vpc_endpoint_route_table_association","change":{"actions":["create"],"after":{
+	    "vpc_endpoint_id":"vpce-gw","route_table_id":"rtb-priv"
+	  }}},
+	  {"address":"aws_vpc_endpoint_policy.s3","type":"aws_vpc_endpoint_policy","change":{"actions":["create"],"after":{
+	    "vpc_endpoint_id":"vpce-gw","policy":"` + pol + `"
+	  }}},
+	  {"address":"aws_vpc_endpoint.kms","type":"aws_vpc_endpoint","change":{"actions":["create"],"after":{
+	    "id":"vpce-if","vpc_id":"vpc-1","vpc_endpoint_type":"Interface","service_name":"com.amazonaws.eu-north-1.kms"
+	  }}},
+	  {"address":"aws_vpc_endpoint_security_group_association.kms","type":"aws_vpc_endpoint_security_group_association","change":{"actions":["create"],"after":{
+	    "vpc_endpoint_id":"vpce-if","security_group_id":"sg-1"
+	  }}}
+	]}`
+	g, _, err := ParseTerraformPlan([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inlineRoutes, inlinePolicies, attaches, synthRoutes int
+	var gwEP, ifEP graph.Resource
+	for _, r := range g.Resources {
+		switch r.Type {
+		case graph.TypeRoute:
+			if r.Address == "aws_route_table.pub/route[0]" && r.Destination == "0.0.0.0/0" && r.TargetKind == graph.TargetInternetGateway && r.Target == "igw-1" {
+				inlineRoutes++
+			}
+			if r.RouteTable == "rtb-priv" && r.TargetKind == graph.TargetGatewayEndpoint && r.Target == "vpce-gw" {
+				synthRoutes++
+			}
+		case graph.TypeIAMPolicy:
+			if r.Address == "aws_iam_role.app/inline_policy[0]" && r.Role == "app" && len(r.Policy) > 0 {
+				inlinePolicies++
+			}
+		case graph.TypeIAMPolicyAttach:
+			attaches++
+		case graph.TypeVPCGatewayEndpoint:
+			gwEP = r
+		case graph.TypeVPCInterfaceEndpoint:
+			ifEP = r
+		}
+	}
+	if inlineRoutes != 1 || inlinePolicies != 1 || attaches != 3 || synthRoutes != 1 {
+		t.Fatalf("inlineRoutes=%d inlinePolicies=%d attaches=%d synthRoutes=%d", inlineRoutes, inlinePolicies, attaches, synthRoutes)
+	}
+	if len(gwEP.RouteTables) != 1 || gwEP.RouteTables[0] != "rtb-priv" || len(gwEP.Policy) == 0 {
+		t.Fatalf("gwEP = %+v", gwEP)
+	}
+	if len(ifEP.SecurityGroups) != 1 || ifEP.SecurityGroups[0] != "sg-1" {
+		t.Fatalf("ifEP = %+v", ifEP)
+	}
+	if len(g.Skipped) != 1 || g.Skipped[0].Address != "aws_iam_policy_attachment.users_only" {
+		t.Fatalf("skipped = %+v", g.Skipped)
+	}
+}
