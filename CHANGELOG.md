@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.3.2 — 2026-11-19
+
+### Bug Fixes
+- PR #38: Fix the Action failing when a policy input is empty
+
+### Features
+- PR #37: Review a CloudFormation template written in YAML
+
+### Documentation
+- PR #36: README: lead with install, a first rule file, and a first run
+
+### Chores
+- PR #35: Add a changelog starting at v0.3.1
+
 ## v0.3.1 — 2026-11-19
 
 ### Changes
