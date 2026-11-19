@@ -129,7 +129,7 @@ func TestActionUsesNoCredentialsAndNoScriptInjection(t *testing.T) {
 
 func TestActionFailsTheCheckOnExitOneAndTwo(t *testing.T) {
 	raw := text(t, "action.yml")
-	for _, want := range []string{`"$cmd" "${args[@]}" > "$verdict" || status=$?`, `exit "$status"`, "1)\n", "2) echo"} {
+	for _, want := range []string{`"$cmd" "${args[@]}" > "$verdict" || status=$?`, `trap 'rm -f "$verdict"' EXIT`, `exit "$status"`, "1)\n", "2) echo"} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("action.yml does not contain %q", want)
 		}
@@ -152,7 +152,7 @@ func TestCIWorkflowRunsOnPullRequestsWithReadOnlyPermissions(t *testing.T) {
 		t.Error("ci must have read-only contents permission")
 	}
 	raw := text(t, ".github/workflows/ci.yml")
-	for _, want := range []string{"go vet ./...", "go test ./...", "npm test", "gofmt -l"} {
+	for _, want := range []string{"go vet ./...", "go test -race ./...", "go mod tidy -diff", "npm test", "gofmt -l"} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("ci does not run %q", want)
 		}

@@ -387,7 +387,7 @@ func TestAnEntryThePlanDoesNotFullyStateIsPartial(t *testing.T) {
 
 func TestProtocolsHaveOneSpelling(t *testing.T) {
 	for in, want := range map[string]string{"6": "tcp", "TCP": "tcp", "tcp": "tcp", "17": "udp", "1": "icmp", "-1": "-1", "all": "-1", "58": "icmpv6", "47": "47"} {
-		if got := canonProtocol(in); got != want {
+		if got := graph.CanonProtocol(in); got != want {
 			t.Errorf("%q = %q, want %q", in, got, want)
 		}
 	}

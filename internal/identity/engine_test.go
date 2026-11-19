@@ -156,10 +156,17 @@ func TestExplicitDenyInEitherPolicyDenies(t *testing.T) {
 	}
 }
 
-func TestMissingIdentityAllowDeniesEvenWithBucketAllow(t *testing.T) {
-	g := world("", `{"Sid":"B","Effect":"Allow","Principal":{"AWS":"`+roleARN+`"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:implicit-deny", "scp:not-applied", "session:not-applied", "rcp:not-applied"}) {
-		t.Fatalf("%+v", f)
+func TestMissingIdentityAllowDeniesWithAccountRootButAllowsWithDirectSameAccountBucketGrant(t *testing.T) {
+	// Account-root delegation in a bucket policy still requires an identity Allow.
+	gRoot := world("", `{"Sid":"Root","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111111111111:root"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
+	if f := result(t, gRoot, "s3:GetObject"); f.Result != verdict.Deny || !reflect.DeepEqual(f.Evidence, []string{"identity:implicit-deny", "scp:not-applied", "session:not-applied", "rcp:not-applied"}) {
+		t.Fatalf("root delegation: %+v", f)
+	}
+	// A direct same-account role grant in a bucket policy allows without an identity Allow (decision 0009).
+	gDirect := world("", `{"Sid":"B","Effect":"Allow","Principal":{"AWS":"`+roleARN+`"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
+	gDirect.Resources[0].AccountID = "1"
+	if f := result(t, gDirect, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"bucket:B", "scp:not-applied", "session:not-applied", "rcp:not-applied"}) {
+		t.Fatalf("direct grant: %+v", f)
 	}
 }
 
@@ -250,8 +257,9 @@ func TestPublicBucketPolicyYieldsAnAnyoneFinding(t *testing.T) {
 	if f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"bucket:Public", "rcp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
-	// Everyone includes the role, but the role has no identity allow, so it stays denied.
-	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny {
+	// Everyone includes the same-account role: a public bucket policy allows it directly (decision 0009).
+	g.Resources[0].AccountID = "1"
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Allow || !reflect.DeepEqual(f.Evidence, []string{"bucket:Public", "scp:not-applied", "session:not-applied", "rcp:not-applied"}) {
 		t.Fatalf("%+v", f)
 	}
 }
@@ -873,7 +881,10 @@ func TestV2VerdictsAreOrderedAndGolden(t *testing.T) {
 }
 
 func TestTargetsListsEveryJudgedResourceWithItsNames(t *testing.T) {
-	ts := Targets(v2TF(t, "passing"))
+	ts, err := Targets(v2TF(t, "passing"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	byKind := map[string]Target{}
 	for _, x := range ts {
 		byKind[x.Kind] = x
@@ -1012,4 +1023,50 @@ func containsEv(f verdict.Finding, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestS3RequestedRegionConditionEvaluatesFromBucketRegion(t *testing.T) {
+	g := world(`{"Sid":"Read","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`, "")
+	g.Resources[0].Region = "eu-north-1"
+	scpDenyNonEU := doc(`{"Sid":"DenyOutsideEU","Effect":"Deny","Action":"s3:*","Resource":"*","Condition":{"StringNotEquals":{"aws:RequestedRegion":"eu-north-1"}}}`)
+	scpDenyEU := doc(`{"Sid":"DenyEU","Effect":"Deny","Action":"s3:*","Resource":"*","Condition":{"StringEquals":{"aws:RequestedRegion":"eu-north-1"}}}`)
+
+	if f := find(t, evalWith(t, g, Options{SCPs: []graph.RawPolicy{scpDenyNonEU}}), roleARN, "s3:GetObject"); f.Result != verdict.Allow {
+		t.Fatalf("bucket in allowed region should be Allow, got %+v", f)
+	}
+	if f := find(t, evalWith(t, g, Options{SCPs: []graph.RawPolicy{scpDenyEU}}), roleARN, "s3:GetObject"); f.Result != verdict.Deny {
+		t.Fatalf("bucket in denied region should be Deny, got %+v", f)
+	}
+}
+
+func TestCrossAccountDirectBucketGrantStillRequiresIdentityAllow(t *testing.T) {
+	g := world("", `{"Sid":"B","Effect":"Allow","Principal":{"AWS":"`+roleARN+`"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
+	g.Resources[0].AccountID = "222222222222" // bucket in another account
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Deny {
+		t.Fatalf("cross-account direct grant without identity allow must Deny, got %+v", f)
+	}
+}
+
+func TestDirectBucketGrantWithUnknownAccountIsUnknown(t *testing.T) {
+	g := world("", `{"Sid":"B","Effect":"Allow","Principal":{"AWS":"`+roleARN+`"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}`)
+	if f := result(t, g, "s3:GetObject"); f.Result != verdict.Unknown {
+		t.Fatalf("unknown bucket account must not allow or deny a direct grant, got %+v", f)
+	}
+}
+
+func TestTargetsSurfacesUnreadablePoliciesWithoutDroppingOtherTargets(t *testing.T) {
+	g := &graph.Graph{Version: 1, Resources: []graph.Resource{
+		{Address: "aws_s3_bucket.b", Type: graph.TypeS3Bucket, Name: "b", ARN: "arn:aws:s3:::b"},
+		{Address: "aws_kms_key.bad", Type: graph.TypeKMSKey, ID: "k1", Name: "alias/k1", Policy: json.RawMessage(`{"Statement":[{"Effect":"Bogus","Action":"*"}]}`)},
+	}}
+	ts, err := Targets(g)
+	if err == nil {
+		t.Fatal("expected parse error from Targets")
+	}
+	if len(ts) != 2 {
+		t.Fatalf("expected both targets despite parse error, got %+v", ts)
+	}
+	if len(ts[1].UnreadablePolicies) != 1 || ts[1].UnreadablePolicies[0] != "aws_kms_key.bad" {
+		t.Fatalf("expected unreadable policy address on key target, got %+v", ts[1])
+	}
 }

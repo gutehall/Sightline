@@ -716,3 +716,77 @@ func TestNoPublicPathCanNameAKeyASecretOrATable(t *testing.T) {
 		t.Fatalf("%+v %v", rs, err)
 	}
 }
+
+func TestAllowedRegionsChecksV2DataPlaneResources(t *testing.T) {
+	rs := []Rule{{ID: "eu", Kind: KindAllowedRegions, Regions: []string{"eu-north-1"}}}
+	for name, res := range map[string]graph.Resource{
+		"kms outside":      {Address: "aws_kms_key.k", Type: graph.TypeKMSKey, ID: "k", Region: "us-east-1"},
+		"secret outside":   {Address: "aws_secretsmanager_secret.s", Type: graph.TypeSecret, Name: "s", Region: "us-west-2"},
+		"dynamodb outside": {Address: "aws_dynamodb_table.t", Type: graph.TypeDynamoDBTable, Name: "t", Region: "ap-south-1"},
+	} {
+		fs := Apply(rs, regionGraph(res), nil)
+		if len(fs) != 1 || fs[0].Result != verdict.Deny {
+			t.Errorf("%s: got %+v, want deny", name, fs)
+		}
+	}
+	for name, res := range map[string]graph.Resource{
+		"kms unknown":      {Address: "aws_kms_key.k", Type: graph.TypeKMSKey, ID: "k"},
+		"secret unknown":   {Address: "aws_secretsmanager_secret.s", Type: graph.TypeSecret, Name: "s", Region: "${AWS::Region}"},
+		"dynamodb unknown": {Address: "aws_dynamodb_table.t", Type: graph.TypeDynamoDBTable, Name: "t"},
+	} {
+		fs := Apply(rs, regionGraph(res), nil)
+		if len(fs) != 1 || fs[0].Result != verdict.Unknown {
+			t.Errorf("%s: got %+v, want unknown", name, fs)
+		}
+	}
+	okGraph := regionGraph(
+		graph.Resource{Address: "aws_kms_key.k", Type: graph.TypeKMSKey, ID: "k", Region: "eu-north-1"},
+		graph.Resource{Address: "aws_secretsmanager_secret.s", Type: graph.TypeSecret, Name: "s", Region: "eu-north-1"},
+		graph.Resource{Address: "aws_dynamodb_table.t", Type: graph.TypeDynamoDBTable, Name: "t", Region: "eu-north-1"},
+	)
+	if fs := Apply(rs, okGraph, nil); len(fs) != 1 || fs[0].Result != verdict.Allow {
+		t.Fatalf("all v2 in allowed region: %+v", fs)
+	}
+}
+
+func TestBanCrossAccountChecksRoleTrustPoliciesAndUnreadableResourcePolicies(t *testing.T) {
+	// Rule schema accepts optional role field on ban_cross_account_principal.
+	parsed, err := Parse([]byte(`{"version":1,"rules":[{"id":"trust","kind":"ban_cross_account_principal","role":"app*"}]}`))
+	if err != nil || len(parsed) != 1 || parsed[0].Role != "app*" {
+		t.Fatalf("parse role rule: %+v %v", parsed, err)
+	}
+	g := &graph.Graph{Version: 1, Resources: []graph.Resource{
+		{
+			Address: "aws_iam_role.app_good", Type: graph.TypeIAMRole, Name: "app-good", ARN: "arn:aws:iam::111111111111:role/app-good",
+			AssumeRolePolicy: json.RawMessage(`{"Statement":[{"Sid":"EC2","Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}`),
+		},
+		{
+			Address: "aws_iam_role.app_bad", Type: graph.TypeIAMRole, Name: "app-bad", ARN: "arn:aws:iam::111111111111:role/app-bad",
+			AssumeRolePolicy: json.RawMessage(`{"Statement":[{"Sid":"Ext","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::222222222222:root"},"Action":"sts:AssumeRole"}]}`),
+		},
+		{
+			Address: "aws_kms_key.bad", Type: graph.TypeKMSKey, ID: "k1", Name: "alias/k1", ARN: "arn:aws:kms:eu-north-1:111111111111:key/k1",
+			Policy: json.RawMessage(`{"Statement":[{"Effect":"Invalid","Action":"*"}]}`),
+		},
+	}}
+	fs := Apply(parsed, g, nil)
+	if len(fs) != 2 {
+		t.Fatalf("role trust findings = %+v", fs)
+	}
+	byRes := map[string]verdict.Finding{}
+	for _, f := range fs {
+		byRes[f.Resource] = f
+	}
+	if byRes["arn:aws:iam::111111111111:role/app-good"].Result != verdict.Allow {
+		t.Fatalf("good role = %+v", byRes["arn:aws:iam::111111111111:role/app-good"])
+	}
+	if byRes["arn:aws:iam::111111111111:role/app-bad"].Result != verdict.Deny {
+		t.Fatalf("bad role = %+v", byRes["arn:aws:iam::111111111111:role/app-bad"])
+	}
+
+	// Malformed v2 resource policy surfaces as unknown rather than silently passing.
+	rfs := Apply([]Rule{{ID: "k", Kind: KindBanCrossAccount, Resource: "alias/k1"}}, g, nil)
+	if len(rfs) != 1 || rfs[0].Result != verdict.Unknown {
+		t.Fatalf("unreadable key policy = %+v, want unknown", rfs)
+	}
+}

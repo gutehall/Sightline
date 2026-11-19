@@ -4,33 +4,39 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/gutehall/Sightline/internal/graph"
 )
 
 // v2Folds collects what the v2 loaders fold into other nodes: a KMS alias into its key, a
-// separate policy resource into its key, secret, or table, and separate network ACL rule and
-// association resources into their ACL. Both input loaders fill it and apply it once at the end.
+// separate policy resource into its key, secret, table, or VPC endpoint, separate endpoint
+// route-table or security-group associations into their endpoint, and separate network ACL rule
+// and association resources into their ACL. Both input loaders fill it and apply it once at the end.
 type v2Folds struct {
-	alias        map[string]string          // key id or arn -> alias name
-	keyPolicy    map[string]graph.RawPolicy // key id or arn
-	secretPolicy map[string]graph.RawPolicy // secret arn or name
-	tablePolicy  map[string]graph.RawPolicy // table arn or name
-	aclSubnets   map[string][]string        // acl id -> subnet ids
-	aclEntries   map[string][]graph.ACLEntry
-	prefixCIDRs  map[string][]string // prefix list id -> CIDRs from separate entry resources
+	alias          map[string]string          // key id or arn -> alias name
+	keyPolicy      map[string]graph.RawPolicy // key id or arn
+	secretPolicy   map[string]graph.RawPolicy // secret arn or name
+	tablePolicy    map[string]graph.RawPolicy // table arn or name
+	endpointPolicy map[string]graph.RawPolicy // vpc endpoint id -> policy
+	endpointRTs    map[string][]string        // gateway vpc endpoint id -> route table ids
+	endpointSGs    map[string][]string        // interface vpc endpoint id -> security group ids
+	aclSubnets     map[string][]string        // acl id -> subnet ids
+	aclEntries     map[string][]graph.ACLEntry
+	prefixCIDRs    map[string][]string // prefix list id -> CIDRs from separate entry resources
 }
 
 func newV2Folds() *v2Folds {
 	return &v2Folds{
-		alias:        map[string]string{},
-		keyPolicy:    map[string]graph.RawPolicy{},
-		secretPolicy: map[string]graph.RawPolicy{},
-		tablePolicy:  map[string]graph.RawPolicy{},
-		aclSubnets:   map[string][]string{},
-		aclEntries:   map[string][]graph.ACLEntry{},
-		prefixCIDRs:  map[string][]string{},
+		alias:          map[string]string{},
+		keyPolicy:      map[string]graph.RawPolicy{},
+		secretPolicy:   map[string]graph.RawPolicy{},
+		tablePolicy:    map[string]graph.RawPolicy{},
+		endpointPolicy: map[string]graph.RawPolicy{},
+		endpointRTs:    map[string][]string{},
+		endpointSGs:    map[string][]string{},
+		aclSubnets:     map[string][]string{},
+		aclEntries:     map[string][]graph.ACLEntry{},
+		prefixCIDRs:    map[string][]string{},
 	}
 }
 
@@ -67,6 +73,26 @@ func (f *v2Folds) apply(g *graph.Graph) {
 		case graph.TypeDynamoDBTable:
 			for _, k := range []string{n.ARN, n.Name} {
 				if p, ok := f.tablePolicy[k]; ok && k != "" && len(n.Policy) == 0 {
+					n.Policy = p
+				}
+			}
+		case graph.TypeVPCGatewayEndpoint:
+			for _, k := range []string{n.ID, n.Address} {
+				if k == "" {
+					continue
+				}
+				n.RouteTables = appendUnique(n.RouteTables, f.endpointRTs[k]...)
+				if p, ok := f.endpointPolicy[k]; ok && len(n.Policy) == 0 {
+					n.Policy = p
+				}
+			}
+		case graph.TypeVPCInterfaceEndpoint:
+			for _, k := range []string{n.ID, n.Address} {
+				if k == "" {
+					continue
+				}
+				n.SecurityGroups = appendUnique(n.SecurityGroups, f.endpointSGs[k]...)
+				if p, ok := f.endpointPolicy[k]; ok && len(n.Policy) == 0 {
 					n.Policy = p
 				}
 			}
@@ -129,27 +155,10 @@ func sortEntries(es []graph.ACLEntry) {
 	})
 }
 
-// canonProtocol gives one spelling for a protocol, so Terraform ("tcp") and CloudFormation (6) agree.
-func canonProtocol(p string) string {
-	switch strings.ToLower(strings.TrimSpace(p)) {
-	case "6", "tcp":
-		return "tcp"
-	case "17", "udp":
-		return "udp"
-	case "1", "icmp":
-		return "icmp"
-	case "58", "icmpv6":
-		return "icmpv6"
-	case "-1", "all":
-		return "-1"
-	}
-	return strings.ToLower(strings.TrimSpace(p))
-}
-
 // finishEntry sets Partial when the plan does not fully state the entry: it has no rule number,
 // direction, action, protocol, or CIDR, or it is a TCP or UDP entry without both ports.
 func finishEntry(e graph.ACLEntry) graph.ACLEntry {
-	e.Protocol = canonProtocol(e.Protocol)
+	e.Protocol = graph.CanonProtocol(e.Protocol)
 	complete := e.RuleNumber != nil && (e.Direction == "ingress" || e.Direction == "egress") &&
 		(e.Action == "allow" || e.Action == "deny") && e.Protocol != "" && (e.CIDRBlock != "" || e.IPv6CIDR != "")
 	if complete && (e.Protocol == "tcp" || e.Protocol == "udp") && (e.FromPort == nil || e.ToPort == nil) {

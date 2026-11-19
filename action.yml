@@ -140,6 +140,7 @@ runs:
         # The verdict is kept in a file so the failed rules can be annotated from it, and is then
         # printed unchanged: stdout stays the JSON verdict.
         verdict="$(mktemp)"
+        trap 'rm -f "$verdict"' EXIT
         status=0
         "$cmd" "${args[@]}" > "$verdict" || status=$?
         cat "$verdict"

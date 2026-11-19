@@ -35,7 +35,8 @@ type Rule struct {
 
 	Regions   []string // allowed_regions
 	Bucket    string   // pattern; no_public_path, ban_cross_account_principal, allow_principal_action
-	Resource  string   // pattern; allow_principal_action on a key, secret, or table
+	Resource  string   // pattern; allow_principal_action, no_public_path, ban_cross_account_principal on a key, secret, or table
+	Role      string   // pattern; ban_cross_account_principal on an IAM role trust policy
 	Principal string   // pattern; allow_principal_action
 	Action    string   // allow_principal_action
 	Service   string   // require_path: s3, kms, secretsmanager, or dynamodb
@@ -106,6 +107,7 @@ func Parse(data []byte) ([]Rule, error) {
 			Regions   []string `json:"regions"`
 			Bucket    string   `json:"bucket"`
 			Resource  string   `json:"resource"`
+			Role      string   `json:"role"`
 			Principal string   `json:"principal"`
 			Action    string   `json:"action"`
 			Service   string   `json:"service"`
@@ -122,7 +124,7 @@ func Parse(data []byte) ([]Rule, error) {
 			return nil, fmt.Errorf("%w: /rules/%d/id: duplicate rule id", ErrInvalid, i)
 		}
 		seen[r.ID] = true
-		out = append(out, Rule{ID: r.ID, Kind: r.Kind, Regions: r.Regions, Bucket: r.Bucket, Resource: r.Resource, Principal: r.Principal, Action: r.Action, Service: r.Service, Subnet: r.Subnet})
+		out = append(out, Rule{ID: r.ID, Kind: r.Kind, Regions: r.Regions, Bucket: r.Bucket, Resource: r.Resource, Role: r.Role, Principal: r.Principal, Action: r.Action, Service: r.Service, Subnet: r.Subnet})
 	}
 	return out, nil
 }
