@@ -192,3 +192,7 @@ go test ./...                 # the default build
 (cd live && go test ./...)    # the live build, against a local fake AWS
 npm test                      # the JSON schemas and fixtures
 ```
+
+## License and contributing
+
+Sightline is licensed under the [Apache License 2.0](LICENSE). To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
