@@ -722,6 +722,22 @@ func (f *liveFake) VPCEndpoint(_ context.Context, id string) (live.EndpointInfo,
 	return live.EndpointInfo{ID: id, VPCID: "vpc-0123456789abcdef0", Type: "Gateway", Service: "com.amazonaws.eu-north-1.s3"}, nil
 }
 
+func (f *liveFake) NetworkACLFor(context.Context, string) (live.ACLInfo, error) {
+	return live.ACLInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) PrefixList(context.Context, string) (live.PrefixListInfo, error) {
+	return live.PrefixListInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) SecurityGroup(context.Context, string) (live.SecurityGroupInfo, error) {
+	return live.SecurityGroupInfo{}, live.ErrNotFound
+}
+
+func (f *liveFake) KeyPolicy(context.Context, string) (graph.RawPolicy, error) {
+	return nil, live.ErrNotFound
+}
+
 // withLive installs a LiveAPI for one test.
 func withLive(t *testing.T, f func(ctx context.Context, region string) (live.API, error)) {
 	t.Helper()

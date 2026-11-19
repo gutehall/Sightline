@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
@@ -47,6 +48,14 @@ type API interface {
 	InternetGateway(ctx context.Context, id string) (IGWInfo, error)
 	NATGateway(ctx context.Context, id string) (NATInfo, error)
 	VPCEndpoint(ctx context.Context, id string) (EndpointInfo, error)
+	// NetworkACLFor returns the network ACL a subnet uses: its explicit association, or the VPC default.
+	NetworkACLFor(ctx context.Context, subnetID string) (ACLInfo, error)
+	// PrefixList returns the CIDRs of a prefix list.
+	PrefixList(ctx context.Context, id string) (PrefixListInfo, error)
+	// SecurityGroup returns a security group and its rules.
+	SecurityGroup(ctx context.Context, id string) (SecurityGroupInfo, error)
+	// KeyPolicy returns the default key policy of a KMS key.
+	KeyPolicy(ctx context.Context, keyID string) (graph.RawPolicy, error)
 }
 
 // RouteTable is a route table as AWS describes it.
@@ -75,6 +84,26 @@ type (
 	}
 )
 
+type (
+	// ACLInfo is a network ACL as AWS describes it. Subnets are every subnet it is associated with.
+	// Entries are fully stated, and both directions are always present.
+	ACLInfo struct {
+		ID, VPCID string
+		Subnets   []string
+		Entries   []graph.ACLEntry
+	}
+	// PrefixListInfo is a prefix list and the CIDRs it holds.
+	PrefixListInfo struct {
+		ID    string
+		CIDRs []string
+	}
+	// SecurityGroupInfo is a security group and its rules.
+	SecurityGroupInfo struct {
+		ID, VPCID string
+		Rules     []graph.SGRule
+	}
+)
+
 // Gap is a hop the live read could not resolve, and why.
 type Gap struct {
 	What   string
@@ -95,6 +124,10 @@ const rounds = 4
 
 var (
 	idPattern  = regexp.MustCompile(`^(subnet|vpc|rtb|igw|nat|vpce)-[0-9a-f]{8,17}$`)
+	aclPattern = regexp.MustCompile(`^acl-[0-9a-f]{8,17}$`)
+	plPattern  = regexp.MustCompile(`^pl-[0-9a-f]{8,17}$`)
+	sgPattern  = regexp.MustCompile(`^sg-[0-9a-f]{8,17}$`)
+	keyPattern = regexp.MustCompile(`^(mrk-[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
 	arnPattern = regexp.MustCompile(`^arn:aws(-[a-z]+)*:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=,.@_/-]{1,512}$`)
 )
 
@@ -134,6 +167,10 @@ func Enrich(ctx context.Context, g *graph.Graph, api API) *Report {
 			break
 		}
 	}
+	e.securityGroups(ctx)
+	e.prefixLists(ctx)
+	e.networkACLs(ctx)
+	e.keyPolicies(ctx)
 	sort.Slice(e.rep.Gaps, func(i, j int) bool { return e.rep.Gaps[i].What < e.rep.Gaps[j].What })
 	return e.rep
 }
@@ -390,6 +427,197 @@ func (e *enricher) vpcEndpoint(ctx context.Context, id string) {
 	}
 	e.add(n)
 	e.resolved("VPC endpoint " + id)
+}
+
+// ---- security groups, prefix lists, network ACLs, key policies ----
+
+// held reports whether the graph already has a node of this type with this id or address.
+func (e *enricher) held(typ, id string) bool {
+	for _, r := range e.g.Resources {
+		if r.Type == typ && r.Change != "delete" && (r.ID == id || r.Address == id) {
+			return true
+		}
+	}
+	return false
+}
+
+// securityGroups reads the security groups of the graph's interface endpoints that the graph does not
+// contain, so the path engine can judge who may reach the endpoint.
+func (e *enricher) securityGroups(ctx context.Context) {
+	var wanted []string
+	seen := map[string]bool{}
+	for _, r := range e.g.Resources {
+		if r.Change == "delete" || r.Type != graph.TypeVPCInterfaceEndpoint {
+			continue
+		}
+		for _, id := range r.SecurityGroups {
+			if !seen[id] && !e.held(graph.TypeSecurityGroup, id) {
+				seen[id] = true
+				wanted = append(wanted, id)
+			}
+		}
+	}
+	sort.Strings(wanted)
+	for _, id := range wanted {
+		if !sgPattern.MatchString(id) {
+			e.asked["sg "+id] = true
+			e.gap("security group "+safe(id), "not a security group id the live read can ask for")
+			continue
+		}
+		if !e.ask("sg " + id) {
+			continue
+		}
+		sg, err := e.api.SecurityGroup(ctx, id)
+		if err != nil {
+			e.gap("security group "+id, Reason(err))
+			continue
+		}
+		if sg.ID != id {
+			e.gap("security group "+id, "the security group id is not the one asked for")
+			continue
+		}
+		e.add(graph.Resource{Address: "live:" + id, Type: graph.TypeSecurityGroup, ID: id, VPCID: sg.VPCID, Rules: sg.Rules})
+		e.resolved("security group " + id)
+	}
+}
+
+// prefixLists reads the prefix lists that a security group rule or a route names and the graph does
+// not contain. The CIDRs it adds are matched like a CIDR the plan states.
+func (e *enricher) prefixLists(ctx context.Context) {
+	seen := map[string]bool{}
+	var wanted []string
+	want := func(id string) {
+		if id != "" && strings.HasPrefix(id, "pl-") && !seen[id] && !e.held(graph.TypePrefixList, id) {
+			seen[id] = true
+			wanted = append(wanted, id)
+		}
+	}
+	for _, r := range e.g.Resources {
+		if r.Change == "delete" {
+			continue
+		}
+		for _, rule := range r.Rules {
+			for _, id := range rule.PrefixLists {
+				want(id)
+			}
+		}
+		if r.Rule != nil {
+			for _, id := range r.Rule.PrefixLists {
+				want(id)
+			}
+		}
+		// A gateway endpoint route names the service's own prefix list, which says nothing the path
+		// engine needs. A route to anything else is judged by its destination.
+		if r.Type == graph.TypeRoute && r.TargetKind != graph.TargetGatewayEndpoint {
+			want(r.Destination)
+		}
+	}
+	sort.Strings(wanted)
+	for _, id := range wanted {
+		if !plPattern.MatchString(id) {
+			e.asked["pl "+id] = true
+			e.gap("prefix list "+safe(id), "not a prefix list id the live read can ask for")
+			continue
+		}
+		if !e.ask("pl " + id) {
+			continue
+		}
+		pl, err := e.api.PrefixList(ctx, id)
+		if err != nil {
+			e.gap("prefix list "+id, Reason(err))
+			continue
+		}
+		ok := pl.ID == id && len(pl.CIDRs) > 0
+		for _, c := range pl.CIDRs {
+			if _, err := netip.ParsePrefix(c); err != nil {
+				ok = false
+			}
+		}
+		if !ok {
+			e.gap("prefix list "+id, "the CIDRs are not ones the live read can use")
+			continue
+		}
+		e.add(graph.Resource{Address: "live:" + id, Type: graph.TypePrefixList, ID: id, CIDRs: pl.CIDRs})
+		e.resolved("prefix list " + id)
+	}
+}
+
+// networkACLs reads the ACL of each existing subnet that no ACL in the graph is associated with. A
+// subnet the plan creates has no id to ask for, so it stays unknown without a call.
+func (e *enricher) networkACLs(ctx context.Context) {
+	n := len(e.g.Resources)
+	for i := 0; i < n; i++ {
+		s := e.g.Resources[i]
+		if s.Type != graph.TypeSubnet || s.Change == "delete" {
+			continue
+		}
+		covered := false
+		for _, a := range e.g.Resources {
+			if a.Type != graph.TypeNetworkACL || a.Change == "delete" {
+				continue
+			}
+			for _, id := range a.Subnets {
+				if id == s.ID || id == s.Address {
+					covered = true
+				}
+			}
+		}
+		if covered {
+			continue
+		}
+		if s.Change == "create" || !idPattern.MatchString(s.ID) || !strings.HasPrefix(s.ID, "subnet-") {
+			continue // no id to ask for: the path stays unknown and says the ACL is not associated
+		}
+		if !e.ask("acl " + s.ID) {
+			continue
+		}
+		acl, err := e.api.NetworkACLFor(ctx, s.ID)
+		if err != nil {
+			e.gap("network ACL of subnet "+s.Address, Reason(err))
+			continue
+		}
+		if !aclPattern.MatchString(acl.ID) || len(acl.Entries) == 0 {
+			e.gap("network ACL of subnet "+s.Address, "the network ACL is not one the live read can use")
+			continue
+		}
+		if !e.have["live:"+acl.ID] {
+			e.add(graph.Resource{Address: "live:" + acl.ID, Type: graph.TypeNetworkACL, ID: acl.ID, VPCID: acl.VPCID,
+				Subnets: acl.Subnets, Entries: acl.Entries, StatedDirections: []string{"egress", "ingress"}})
+		}
+		e.resolved("network ACL " + acl.ID + " of subnet " + s.Address)
+	}
+}
+
+// keyPolicies reads the policy of each existing KMS key whose policy the plan does not state. It fills
+// an empty policy only: it never replaces one the plan states.
+func (e *enricher) keyPolicies(ctx context.Context) {
+	for i := range e.g.Resources {
+		k := e.g.Resources[i]
+		if k.Type != graph.TypeKMSKey || k.Change == "delete" || len(k.Policy) > 0 {
+			continue
+		}
+		if k.Change == "create" || !keyPattern.MatchString(k.ID) {
+			continue // no id to ask for: the key policy stays absent, and the finding says so
+		}
+		if !e.ask("key " + k.ID) {
+			continue
+		}
+		raw, err := e.api.KeyPolicy(ctx, k.ID)
+		if err != nil {
+			e.gap("key policy of "+k.Address, Reason(err))
+			continue
+		}
+		clean, _, err := loader.ParseSCP(raw)
+		if err == nil {
+			_, err = policy.Parse(clean, k.Address)
+		}
+		if err != nil {
+			e.gap("key policy of "+k.Address, "the document is not a readable policy")
+			continue
+		}
+		e.g.Resources[i].Policy = clean
+		e.resolved("key policy of " + k.Address)
+	}
 }
 
 // safe shortens a string for a message and keeps it to one line of printable text.

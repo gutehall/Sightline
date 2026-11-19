@@ -4,10 +4,12 @@
 package fakeaws
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -19,6 +21,10 @@ const (
 	IGW     = "igw-0123456789abcdef0"
 	NAT     = "nat-0123456789abcdef0"
 	Managed = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
+	ACL     = "acl-0123456789abcdef0"
+	Prefix  = "pl-0123456789abcdef0"
+	SG      = "sg-0123456789abcdef0"
+	Key     = "1234abcd-12ab-34cd-56ef-1234567890ab"
 )
 
 // Server is the fake. Set Deny to make every call fail with an access error.
@@ -43,7 +49,36 @@ func (s *Server) Actions() []string {
 	return append([]string{}, s.actions...)
 }
 
+// handleKMS answers the one KMS call the live read makes. KMS speaks JSON, not the query protocol.
+func (s *Server) handleKMS(w http.ResponseWriter, r *http.Request, target string) {
+	action := strings.TrimPrefix(target, "TrentService.")
+	s.mu.Lock()
+	s.actions = append(s.actions, action)
+	deny := s.Deny
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	if deny {
+		w.Header().Set("X-Amzn-Errortype", "AccessDeniedException")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"__type":"AccessDeniedException","message":"User is not authorized AKIAIOSFODNN7EXAMPLE"}`)
+		return
+	}
+	var in struct{ KeyId, PolicyName string }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || action != "GetKeyPolicy" || in.KeyId != Key || in.PolicyName != "default" {
+		w.Header().Set("X-Amzn-Errortype", "NotFoundException")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"__type":"NotFoundException","message":"Key not found"}`)
+		return
+	}
+	policy, _ := json.Marshal(`{"Version":"2012-10-17","Statement":[{"Sid":"Root","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111111111111:root"},"Action":"kms:*","Resource":"*"}]}`)
+	fmt.Fprintf(w, `{"Policy":%s,"PolicyName":"default"}`, policy)
+}
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	if target := r.Header.Get("X-Amz-Target"); strings.HasPrefix(target, "TrentService.") {
+		s.handleKMS(w, r, target)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -98,6 +133,36 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<DescribeNatGatewaysResponse %s><requestId>r-1</requestId><natGatewaySet><item><natGatewayId>%s</natGatewayId><subnetId>%s</subnetId><vpcId>%s</vpcId><state>available</state></item></natGatewaySet></DescribeNatGatewaysResponse>`, ec2ns, NAT, Subnet, VPC)
 	case "DescribeVpcEndpoints":
 		fmt.Fprintf(w, `<DescribeVpcEndpointsResponse %s><requestId>r-1</requestId><vpcEndpointSet><item><vpcEndpointId>%s</vpcEndpointId><vpcId>%s</vpcId><vpcEndpointType>Gateway</vpcEndpointType><serviceName>com.amazonaws.eu-north-1.s3</serviceName><routeTableIdSet><item>%s</item></routeTableIdSet></item></vpcEndpointSet></DescribeVpcEndpointsResponse>`, ec2ns, VPCE, VPC, RTB)
+	case "DescribeNetworkAcls":
+		if r.PostForm.Get("Filter.1.Name") != "association.subnet-id" {
+			fmt.Fprintf(w, `<DescribeNetworkAclsResponse %s><requestId>r-1</requestId><networkAclSet/></DescribeNetworkAclsResponse>`, ec2ns)
+			return
+		}
+		fmt.Fprintf(w, `<DescribeNetworkAclsResponse %s><requestId>r-1</requestId><networkAclSet><item><networkAclId>%s</networkAclId><vpcId>%s</vpcId><default>false</default>
+		  <associationSet><item><networkAclAssociationId>aclassoc-1</networkAclAssociationId><networkAclId>%s</networkAclId><subnetId>%s</subnetId></item></associationSet>
+		  <entrySet>
+		    <item><ruleNumber>100</ruleNumber><protocol>6</protocol><ruleAction>allow</ruleAction><egress>true</egress><cidrBlock>0.0.0.0/0</cidrBlock><portRange><from>443</from><to>443</to></portRange></item>
+		    <item><ruleNumber>100</ruleNumber><protocol>6</protocol><ruleAction>allow</ruleAction><egress>false</egress><cidrBlock>0.0.0.0/0</cidrBlock><portRange><from>1024</from><to>65535</to></portRange></item>
+		    <item><ruleNumber>32767</ruleNumber><protocol>-1</protocol><ruleAction>deny</ruleAction><egress>true</egress><cidrBlock>0.0.0.0/0</cidrBlock></item>
+		    <item><ruleNumber>32767</ruleNumber><protocol>-1</protocol><ruleAction>deny</ruleAction><egress>false</egress><cidrBlock>0.0.0.0/0</cidrBlock></item>
+		  </entrySet></item></networkAclSet></DescribeNetworkAclsResponse>`, ec2ns, ACL, VPC, ACL, Subnet)
+	case "GetManagedPrefixListEntries":
+		if r.PostForm.Get("PrefixListId") != Prefix {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidPrefixListID.NotFound</Code><Message>not found</Message></Error></Errors></Response>`)
+			return
+		}
+		fmt.Fprintf(w, `<GetManagedPrefixListEntriesResponse %s><requestId>r-1</requestId><entrySet><item><cidr>10.1.0.0/16</cidr><description>a</description></item><item><cidr>10.2.0.0/16</cidr></item></entrySet></GetManagedPrefixListEntriesResponse>`, ec2ns)
+	case "DescribeSecurityGroupRules":
+		if r.PostForm.Get("Filter.1.Name") != "group-id" || r.PostForm.Get("Filter.1.Value.1") != SG {
+			fmt.Fprintf(w, `<DescribeSecurityGroupRulesResponse %s><requestId>r-1</requestId><securityGroupRuleSet/></DescribeSecurityGroupRulesResponse>`, ec2ns)
+			return
+		}
+		fmt.Fprintf(w, `<DescribeSecurityGroupRulesResponse %s><requestId>r-1</requestId><securityGroupRuleSet>
+		  <item><securityGroupRuleId>sgr-1</securityGroupRuleId><groupId>%s</groupId><isEgress>false</isEgress><ipProtocol>tcp</ipProtocol><fromPort>443</fromPort><toPort>443</toPort><cidrIpv4>10.0.0.0/16</cidrIpv4></item>
+		  <item><securityGroupRuleId>sgr-2</securityGroupRuleId><groupId>%s</groupId><isEgress>false</isEgress><ipProtocol>tcp</ipProtocol><fromPort>443</fromPort><toPort>443</toPort><prefixListId>%s</prefixListId></item>
+		  <item><securityGroupRuleId>sgr-3</securityGroupRuleId><groupId>%s</groupId><isEgress>true</isEgress><ipProtocol>-1</ipProtocol><fromPort>-1</fromPort><toPort>-1</toPort><cidrIpv4>0.0.0.0/0</cidrIpv4></item>
+		  </securityGroupRuleSet></DescribeSecurityGroupRulesResponse>`, ec2ns, SG, SG, Prefix, SG)
 	default:
 		// Anything else is not something the live read may ask. The guard should have stopped it
 		// before it was sent; if it arrives, fail loudly.

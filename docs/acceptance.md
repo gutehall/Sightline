@@ -21,7 +21,7 @@ The default binary is unchanged by it: the module graph has no AWS SDK, and `int
 - with the flag unset, the live build prints the same verdict and exits with the same code as the default build, on the v1 and v2 fixtures and on a bad input, with no credentials in the environment
 - the default build refuses `--live` with exit 2
 - with `--live` and no credentials, or a denied call, the hop stays unknown and the gap is named; it never becomes reachable
-- every request that reaches the (local, fake) AWS API is one of seven get or describe operations; a write call is refused before it is sent
+- every request that reaches the (local, fake) AWS API is one of eleven get or describe operations (the original seven, plus network ACLs, prefix list entries, security group rules, and KMS key policies); a write call is refused before it is sent
 
 ## The v2 gate
 
