@@ -149,7 +149,7 @@ func TestCDKInvalidSynthDirs(t *testing.T) {
 		})
 	}
 	t.Run("template is not a template", func(t *testing.T) {
-		dir := writeSynth(t, stack("s.json"), map[string]string{"s.json": "Resources: {}"})
+		dir := writeSynth(t, stack("s.json"), map[string]string{"s.json": "not a template"})
 		if _, _, err := LoadCDKSynth(dir, CFNOptions{}); !errors.Is(err, ErrInvalidPlan) {
 			t.Fatalf("err = %v, want ErrInvalidPlan", err)
 		}

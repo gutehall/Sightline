@@ -210,7 +210,7 @@ func TestCloudFormationInterfaceEndpointIsANodeAndOtherEndpointTypesAreSkipped(t
 func TestCloudFormationNotATemplateIsInvalid(t *testing.T) {
 	good := `{"Resources":{}}`
 	for name, tc := range map[string]struct{ cs, tpl string }{
-		"template not json":     {`{"Changes":[]}`, "Resources:\n  A:\n    Type: AWS::S3::Bucket\n"},
+		"template neither json nor yaml": {`{"Changes":[]}`, "Resources: [\n"},
 		"template no resources": {`{"Changes":[]}`, `{"AWSTemplateFormatVersion":"2010-09-09"}`},
 		"change set not json":   {"nope", good},
 		"change set no changes": {`{"StackName":"x"}`, good},

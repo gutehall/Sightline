@@ -66,11 +66,11 @@ A rule passes only when Sightline can **prove** it holds. If the plan does not s
 | Input | Command |
 |-------|---------|
 | Terraform plan | `sightline review plan.json --rules rules.yaml` (from `terraform show -json`) |
-| CloudFormation change set | `sightline review changeset.json --template template.json --rules rules.yaml` |
-| CloudFormation template (new stack) | `sightline review template.json --rules rules.yaml` |
+| CloudFormation change set | `sightline review changeset.json --template template.yaml --rules rules.yaml` |
+| CloudFormation template (new stack) | `sightline review template.yaml --rules rules.yaml` |
 | CDK synth directory | `sightline review cdk.out --rules rules.yaml` |
 
-For CloudFormation and CDK, `--account-id` and `--region` fill `AWS::AccountId` and `AWS::Region`.
+A CloudFormation template may be JSON or YAML (`.yaml` or `.yml`), including `!Ref`, `!Sub`, `!GetAtt`, and the other short-form tags. A change set and a Terraform plan stay JSON, because `aws cloudformation describe-change-set` and `terraform show -json` emit JSON. The suffix is not checked. For CloudFormation and CDK, `--account-id` and `--region` fill `AWS::AccountId` and `AWS::Region`.
 
 ## Rules
 

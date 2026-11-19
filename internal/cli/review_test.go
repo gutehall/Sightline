@@ -125,6 +125,21 @@ func TestAllThreeInputKindsGiveTheSamePassingFindings(t *testing.T) {
 	}
 }
 
+func TestReviewAcceptsAYAMLTemplate(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("Resources:\n  Bucket:\n    Type: AWS::S3::Bucket\n    Properties:\n      BucketName: data\n")
+	for _, name := range []string{"template.yaml", "template.yml"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, _, out, errout := review(t, p)
+		if code != ExitOK || out == "" {
+			t.Fatalf("%s: exit %d\nstdout: %s\nstderr: %s", name, code, out, errout)
+		}
+	}
+}
+
 func TestFlagsMayComeAfterThePlan(t *testing.T) {
 	code, v, _, _ := review(t, fx("passing", "plan.json"), "--scp", fx("scp", "deny-get-object.json"))
 	if code != ExitOK {
