@@ -25,11 +25,11 @@ const reviewUsage = `Usage: sightline review [flags] <plan>
 <plan> is one of:
   a Terraform plan JSON file          (terraform show -json plan.out)
   a CloudFormation change set file    (aws cloudformation describe-change-set), with --template
-  a CloudFormation template file      (a new stack: every resource is a create)
+  a CloudFormation template file      (a new stack: every resource is a create; JSON or YAML)
   a CDK synth directory               (cdk synth; holds manifest.json)
 
 Flags:
-  --template <file>    the template a change set applies (required with a change set)
+  --template <file>    the template a change set applies (required with a change set; JSON or YAML)
   --scp <file>         a local service control policy JSON file to apply. Repeat it to stack
                        layers (root, OU, account): a Deny in any layer denies, and a layer with
                        an Allow must also allow
@@ -271,7 +271,13 @@ func loadInput(a reviewArgs) (*graph.Graph, *loader.Report, error) {
 	}
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(data, &probe); err != nil {
-		return nil, nil, fmt.Errorf("%w: %s is not JSON: %v", loader.ErrInvalidPlan, a.input, err)
+		// Terraform plans and change sets are JSON. A file that is not JSON can still be a
+		// CloudFormation template written in YAML.
+		g, rep, yerr := loader.ParseCloudFormationTemplate(data, opts, "cloudformation")
+		if yerr != nil {
+			return nil, nil, fmt.Errorf("%s: %w", a.input, yerr)
+		}
+		return g, rep, nil
 	}
 	switch {
 	case has(probe, "resource_changes"):

@@ -42,7 +42,8 @@ type cfnChangeSet struct {
 }
 
 // LoadCloudFormationTemplate loads a template for a new stack: every resource is a create.
-// The template must be JSON (aws cloudformation get-template, or cdk synth).
+// The template is JSON (aws cloudformation get-template, or cdk synth) or YAML, the form
+// most templates are written in. The suffix is not checked.
 func LoadCloudFormationTemplate(templatePath string, opts CFNOptions) (*graph.Graph, *Report, error) {
 	data, err := os.ReadFile(templatePath)
 	if err != nil {
@@ -116,9 +117,13 @@ type cfnCtx struct {
 // parseCloudFormation builds the graph. prefix is put in front of every address and of every
 // id other nodes use to refer to a resource, so templates from several stacks cannot collide.
 func parseCloudFormation(data []byte, actions map[string]string, opts CFNOptions, source, prefix string) (*graph.Graph, *Report, error) {
+	data, err := templateJSON(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: template must be JSON or YAML: %v", ErrInvalidPlan, err)
+	}
 	var tpl cfnTemplate
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&tpl); err != nil {
-		return nil, nil, fmt.Errorf("%w: template must be JSON: %v", ErrInvalidPlan, err)
+		return nil, nil, fmt.Errorf("%w: template must be JSON or YAML: %v", ErrInvalidPlan, err)
 	}
 	if tpl.Resources == nil {
 		return nil, nil, fmt.Errorf("%w: template has no Resources", ErrInvalidPlan)
