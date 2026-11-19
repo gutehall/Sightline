@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.0 — 2026-11-19
+
+### Features
+- PR #43: Allow same-account direct resource policy grants, add SARIF/HTML output, and harden loaders
+- PR #41: Go live: add the Apache-2.0 license, a security policy, and contribution notes
+
+### Documentation
+- PR #42: README: install with one go install line
+
+### Changes
+- PR #40: Withdraw v0.3.1: point the examples at v0.3.2 and fold its changes into the changelog
+
 ## v0.3.2 — 2026-11-19
 
 ### Bug Fixes
