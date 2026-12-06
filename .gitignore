@@ -1,2 +1,6 @@
 node_modules/
 /sightline
+/sightline-live
+/dist/
+coverage.out
+.DS_Store

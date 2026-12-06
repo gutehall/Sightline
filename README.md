@@ -13,7 +13,7 @@ It runs **offline**, with no AWS credentials. The plan never leaves your machine
 
 ## Quick start
 
-**1. Install.** With Go 1.22 or newer, one line:
+**1. Install.** With Go 1.24 or newer, one line:
 
 ```sh
 go install github.com/gutehall/Sightline/cmd/sightline@latest
@@ -21,7 +21,7 @@ go install github.com/gutehall/Sightline/cmd/sightline@latest
 
 That puts `sightline` in `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`, then run `sightline --help`.
 
-No Go? Download the archive for your system from the [latest release](https://github.com/gutehall/Sightline/releases/latest) (`sightline_<version>_<os>_<arch>.tar.gz`), unpack it, and put `sightline` on your `PATH`. The release also lists the SHA-256 sums in `checksums.txt`. The archives are the only way to get the opt-in `sightline-live` build (see the live read below).
+No Go? Download an archive from the [latest release](https://github.com/gutehall/Sightline/releases/latest). Archives are published for Linux and macOS, on amd64 and arm64 (`sightline_<version>_<os>_<arch>.tar.gz`). Each archive contains the binary, the Apache 2.0 `LICENSE`, and `NOTICE`. Unpack it and put `sightline` on your `PATH`. The release also lists the SHA-256 sums in `checksums.txt`. The archives are the only way to get the opt-in `sightline-live` build (see the live read below).
 
 **2. Write a rule file** (`rules.yaml`). An empty list is valid; a rule file is always required:
 
@@ -105,6 +105,21 @@ Each finding is one fact about the plan, with the evidence that decided it:
 
 Secret-shaped values in the plan (private keys, `AKIA` and `ASIA` key ids, Terraform sensitive values) are dropped before anything is judged and never appear in the verdict. Resource types Sightline does not model are listed on stderr by name and count.
 
+## Output
+
+The verdict goes to stdout. Nothing is written to disk.
+
+| `--format` | Prints |
+|------------|--------|
+| `json` | the verdict as JSON (the default) |
+| `summary` | a count line, then one `PASS` or `FAIL` line per rule |
+| `sarif` | a SARIF 2.1.0 log, for code scanning |
+| `html` | one HTML report |
+
+`--only-rules` keeps the rule findings and drops the identity and path findings. The exit code does not change: only rule findings decide it.
+
+`sightline validate --rules rules.yaml` checks the rule file and does not review a plan. Exit 0 means the file is valid. Exit 2 means it is missing or invalid.
+
 ## Policy layers
 
 By default Sightline judges the role and resource policies in the plan. You can add account-level policy files from disk. It never fetches them.
@@ -122,7 +137,7 @@ A Deny in any layer denies. A layer that holds an Allow must also allow. A layer
 
 ## Run it in GitHub Actions
 
-The action installs a released binary by version, checks it against the release checksums, and runs the review. It never builds Sightline from the pull request branch, and it uses no cloud credentials.
+The action installs a released binary by version, checks it against the release checksums, and runs the review. It never builds Sightline from the pull request branch, and it uses no cloud credentials. It runs on Linux and macOS runners, amd64 and arm64.
 
 ```yaml
 name: Sightline review
@@ -136,9 +151,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: gutehall/Sightline@v0.3.2
+      - uses: gutehall/Sightline@v0.4.0
         with:
-          version: v0.3.2
+          version: v0.4.0
           plan: infra/plan.json
           rules: infra/sightline-rules.yaml
 ```
@@ -192,4 +207,4 @@ npm test                      # the JSON schemas and fixtures
 
 ## License and contributing
 
-Sightline is licensed under the [Apache License 2.0](LICENSE). To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+Sightline is licensed under the [Apache License 2.0](LICENSE). Copyright and third-party notices are in [NOTICE](NOTICE). To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).

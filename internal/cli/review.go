@@ -46,7 +46,9 @@ Flags:
                        from the plan to the AWS API (read-only get and describe calls). The plan
                        file is not uploaded. Off by default; this build makes no network call.
 
-The verdict is printed to stdout as JSON. Nothing is written to disk and nothing is sent anywhere.
+The verdict is printed to stdout. Nothing is written to disk. --format chooses json (the default), summary, sarif, or html.
+
+The default build makes no network call. With --live, only the sightline-live build sends the ids and ARNs named above.
 
 Exit codes:
   0  the plan and the rule file are valid and no rule fails

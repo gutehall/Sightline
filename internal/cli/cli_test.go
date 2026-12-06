@@ -57,6 +57,21 @@ func TestVersionCommandAndFlags(t *testing.T) {
 	}
 }
 
+func TestReviewHelpNamesFormats(t *testing.T) {
+	code, out, errout := run("review", "--help")
+	if code != ExitOK || errout != "" {
+		t.Fatalf("exit %d stderr %q", code, errout)
+	}
+	for _, want := range []string{"summary", "sarif", "html", "Nothing is written to disk", "makes no network call"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("help missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "nothing is sent anywhere") {
+		t.Fatalf("help still claims nothing is sent:\n%s", out)
+	}
+}
+
 func TestValidateCommand(t *testing.T) {
 	code, out, errout := run("validate", "--rules", fx("rules", "architect.yaml"))
 	if code != ExitOK || !strings.Contains(out, "valid:") || errout != "" {

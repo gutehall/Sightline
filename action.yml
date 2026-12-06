@@ -1,5 +1,5 @@
 name: Sightline review
-description: Review a Terraform plan, CloudFormation change set, or CDK synth directory against your architect's rules, offline.
+description: Review a Terraform plan, CloudFormation change set, or CDK synth directory against your architect's rules, offline. Linux and macOS runners only (amd64 and arm64).
 author: gutehall
 
 inputs:

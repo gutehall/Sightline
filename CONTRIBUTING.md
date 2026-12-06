@@ -18,4 +18,4 @@ Also run `gofmt -l .`; CI fails if it prints anything.
 
 The default `sightline` build must stay offline: no network call and no AWS SDK. Design decisions are in [`docs/decisions/`](docs/decisions/), so read the one that covers your change first.
 
-To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open a public issue for one.
+To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open a public issue for one. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for how to treat each other.
