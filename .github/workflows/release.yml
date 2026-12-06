@@ -54,8 +54,11 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # Archives first, checksums last. Replacing checksums.txt first would
+          # publish new sums for binaries that have not been replaced yet.
+          assets=(dist/*.tar.gz dist/checksums.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+            gh release create "$TAG" "${assets[@]}" --title "$TAG" --generate-notes
           fi
